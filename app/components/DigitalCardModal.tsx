@@ -11,6 +11,7 @@ import {
   CheckCircle2,
   Clock,
   Crown,
+  Lock,
   MapPin,
   Phone,
   RotateCcw,
@@ -46,7 +47,6 @@ export function DigitalCardModal({
   const [payoutType, setPayoutType] = useState<PayoutType>('FULL_CYCLE');
   const [payoutAmountStr, setPayoutAmountStr] = useState('');
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('CASH');
-  const [startsNewCycle, setStartsNewCycle] = useState(true);
   const [payoutNote, setPayoutNote] = useState('');
   const [payoutError, setPayoutError] = useState<string | null>(null);
   const [inlineBanner, setInlineBanner] = useState<{
@@ -84,8 +84,7 @@ export function DigitalCardModal({
       return;
     }
     setPayoutType(mode);
-    setStartsNewCycle(mode === 'FULL_CYCLE');
-    setPayoutAmountStr(String(summary.withdrawableBalance));
+    setPayoutAmountStr(mode === 'FULL_CYCLE' ? String(summary.withdrawableBalance) : '');
     setPayoutNote('');
     setPayoutError(null);
     setSelectedPaidTx(null);
@@ -141,7 +140,11 @@ export function DigitalCardModal({
     if (!customer || !summary) return;
     setPayoutError(null);
 
-    const amount = Math.round(Number(payoutAmountStr) || 0);
+    const isFull = payoutType === 'FULL_CYCLE';
+    const amount = isFull
+      ? summary.withdrawableBalance
+      : Math.round(Number(payoutAmountStr) || 0);
+
     if (amount <= 0) {
       setPayoutError('Enter a payout amount greater than ₦0.');
       return;
@@ -152,13 +155,21 @@ export function DigitalCardModal({
       );
       return;
     }
+    if (!isFull && amount === summary.withdrawableBalance) {
+      setPayoutError(
+        'That is the full balance — switch to "Full Payout & Reset" to pay out everything and reset the card.'
+      );
+      return;
+    }
+
+    const shouldResetCycle = isFull;
 
     setBusy(true);
     try {
       const res = await recordPayout(customer.id, {
         amount,
         payoutType,
-        startsNewCycle,
+        startsNewCycle: shouldResetCycle,
         paymentMethod,
         note: payoutNote,
       });
@@ -171,9 +182,9 @@ export function DigitalCardModal({
       setShowPayoutForm(false);
       setSelectedPaidTx(null);
       showBanner(
-        startsNewCycle
+        shouldResetCycle
           ? `Paid out ${formatNaira(amount)} & reset card for Cycle #${summary.currentCycle + 1}!`
-          : `Recorded partial payout of ${formatNaira(amount)}.`,
+          : `Recorded partial payout of ${formatNaira(amount)}. Remaining balance: ${formatNaira(summary.withdrawableBalance - amount)}.`,
         'success'
       );
     } catch (err) {
@@ -375,8 +386,8 @@ export function DigitalCardModal({
                     type="button"
                     onClick={() => {
                       setPayoutType('FULL_CYCLE');
-                      setStartsNewCycle(true);
                       setPayoutAmountStr(String(summary.withdrawableBalance));
+                      setPayoutError(null);
                     }}
                     className={cn(
                       'min-h-12 rounded-xl border-2 px-3 text-xs font-extrabold transition-colors',
@@ -391,7 +402,8 @@ export function DigitalCardModal({
                     type="button"
                     onClick={() => {
                       setPayoutType('PARTIAL');
-                      setStartsNewCycle(false);
+                      setPayoutAmountStr('');
+                      setPayoutError(null);
                     }}
                     className={cn(
                       'min-h-12 rounded-xl border-2 px-3 text-xs font-extrabold transition-colors',
@@ -404,21 +416,53 @@ export function DigitalCardModal({
                   </button>
                 </div>
 
-                <label className="block space-y-1">
-                  <span className="text-xs font-extrabold uppercase tracking-wide text-slate-700 tabular-nums">
-                    Payout Amount (Max {formatNaira(summary.withdrawableBalance)})
-                  </span>
-                  <Input
-                    required
-                    type="number"
-                    min={1}
-                    max={summary.withdrawableBalance}
-                    inputMode="numeric"
-                    value={payoutAmountStr}
-                    onChange={(e) => setPayoutAmountStr(e.target.value)}
-                    className="tabular-nums font-black text-lg"
-                  />
-                </label>
+                {payoutType === 'FULL_CYCLE' ? (
+                  <div className="rounded-2xl border-2 border-emerald-700 bg-emerald-50 p-4 space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-extrabold uppercase tracking-wide text-emerald-900">
+                        Exact Full Payout (Locked)
+                      </span>
+                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-200 px-2 py-0.5 text-[10px] font-extrabold text-emerald-950">
+                        <Lock className="h-3 w-3" /> Not Editable
+                      </span>
+                    </div>
+                    <p className="text-3xl font-black text-emerald-950 tabular-nums">
+                      {formatNaira(summary.withdrawableBalance)}
+                    </p>
+                    <p className="text-[11px] font-semibold text-emerald-800">
+                      Pays out 100% of withdrawable savings and resets card to Cycle #{summary.currentCycle + 1}.
+                    </p>
+                  </div>
+                ) : (
+                  <label className="block space-y-1">
+                    <span className="text-xs font-extrabold uppercase tracking-wide text-slate-700 tabular-nums">
+                      Partial Amount (Less than {formatNaira(summary.withdrawableBalance)})
+                    </span>
+                    <Input
+                      required
+                      type="number"
+                      min={1}
+                      max={Math.max(1, summary.withdrawableBalance - 1)}
+                      inputMode="numeric"
+                      placeholder="Enter amount to withdraw"
+                      value={payoutAmountStr}
+                      onChange={(e) => {
+                        setPayoutAmountStr(e.target.value);
+                        setPayoutError(null);
+                      }}
+                      className="tabular-nums font-black text-lg"
+                    />
+                    {Number(payoutAmountStr) > 0 &&
+                      Number(payoutAmountStr) < summary.withdrawableBalance && (
+                        <p className="text-[11px] font-bold text-slate-600 tabular-nums">
+                          Remaining balance after payout:{' '}
+                          <span className="text-emerald-800">
+                            {formatNaira(summary.withdrawableBalance - Math.round(Number(payoutAmountStr)))}
+                          </span>
+                        </p>
+                      )}
+                  </label>
+                )}
 
                 <div className="grid grid-cols-2 gap-2">
                   {(['CASH', 'TRANSFER'] as PaymentMethod[]).map((method) => (
@@ -438,17 +482,26 @@ export function DigitalCardModal({
                   ))}
                 </div>
 
-                <label className="flex cursor-pointer items-center gap-2.5 rounded-xl border border-slate-200 bg-white p-3 text-xs font-bold text-slate-800">
-                  <input
-                    type="checkbox"
-                    checked={startsNewCycle}
-                    onChange={(e) => setStartsNewCycle(e.target.checked)}
-                    className="h-4 w-4 accent-emerald-700"
+                <div
+                  className={cn(
+                    'flex items-center gap-2.5 rounded-xl border p-3 text-xs font-bold',
+                    payoutType === 'FULL_CYCLE'
+                      ? 'border-emerald-300 bg-emerald-50 text-emerald-900'
+                      : 'border-slate-200 bg-slate-50 text-slate-600'
+                  )}
+                >
+                  <CheckCircle2
+                    className={cn(
+                      'h-4 w-4 shrink-0',
+                      payoutType === 'FULL_CYCLE' ? 'text-emerald-700' : 'text-slate-400'
+                    )}
                   />
                   <span>
-                    Close Cycle #{summary.currentCycle} &amp; reset card to Cycle #{summary.currentCycle + 1}
+                    {payoutType === 'FULL_CYCLE'
+                      ? `Cycle #${summary.currentCycle} will close and reset automatically to Cycle #${summary.currentCycle + 1}.`
+                      : `Cycle #${summary.currentCycle} stays open until the remaining balance is paid out.`}
                   </span>
-                </label>
+                </div>
 
                 <label className="block space-y-1">
                   <span className="text-xs font-extrabold uppercase tracking-wide text-slate-700">

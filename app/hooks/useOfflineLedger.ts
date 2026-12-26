@@ -30,20 +30,20 @@ import { getDeviceName, getOrCreateDeviceId, sanitizeHeaderValue } from '@/app/l
 export type ActionResult<T = undefined> =
   | { ok: true; data: T }
   | {
-      ok: false;
-      code:
-        | 'VALIDATION_ERROR'
-        | 'NOT_FOUND'
-        | 'CARD_FULL'
-        | 'BOX_ALREADY_MARKED'
-        | 'ALREADY_MARKED_TODAY'
-        | 'PAYOUT_EXCEEDS_BALANCE'
-        | 'DEVICE_MISMATCH'
-        | 'OFFLINE'
-        | 'SYNC_ERROR';
-      message: string;
-      meta?: Record<string, unknown>;
-    };
+    ok: false;
+    code:
+    | 'VALIDATION_ERROR'
+    | 'NOT_FOUND'
+    | 'CARD_FULL'
+    | 'BOX_ALREADY_MARKED'
+    | 'ALREADY_MARKED_TODAY'
+    | 'PAYOUT_EXCEEDS_BALANCE'
+    | 'DEVICE_MISMATCH'
+    | 'OFFLINE'
+    | 'SYNC_ERROR';
+    message: string;
+    meta?: Record<string, unknown>;
+  };
 
 export interface CreateCustomerInput {
   name: string;
@@ -1168,6 +1168,8 @@ export function useOfflineLedger({
       const localDate = toLocalDateString();
       const summary = computeCustomerCycleSummary(customer, existingTxs, localDate);
 
+      const isFullPayout = options.payoutType === 'FULL_CYCLE';
+
       if (amount > summary.withdrawableBalance) {
         return {
           ok: false,
@@ -1176,6 +1178,32 @@ export function useOfflineLedger({
           meta: { withdrawableBalance: summary.withdrawableBalance },
         };
       }
+
+      if (isFullPayout && options.amount !== summary.withdrawableBalance) {
+        return {
+          ok: false,
+          code: 'VALIDATION_ERROR',
+          message: `Full payout must equal the exact withdrawable balance of ₦${summary.withdrawableBalance.toLocaleString('en-NG')}. Use Partial payout to withdraw a smaller amount.`,
+        };
+      }
+
+      if (!isFullPayout && amount === summary.withdrawableBalance) {
+        return {
+          ok: false,
+          code: 'VALIDATION_ERROR',
+          message: 'Use Full Payout & Reset to withdraw the entire balance.',
+        };
+      }
+
+      if (!isFullPayout && options.startsNewCycle) {
+        return {
+          ok: false,
+          code: 'VALIDATION_ERROR',
+          message: 'Cannot reset the card while a remaining balance is still unpaid.',
+        };
+      }
+
+      const startsNewCycle = isFullPayout;
 
       const now = new Date().toISOString();
       const transactionId = generateId();
@@ -1190,7 +1218,7 @@ export function useOfflineLedger({
         savingsAmount: 0,
         commissionAmount: 0,
         payoutType: options.payoutType,
-        startsNewCycle: options.startsNewCycle,
+        startsNewCycle,
         paymentMethod: options.paymentMethod,
         note: options.note?.trim() || undefined,
         localDate,
@@ -1214,7 +1242,7 @@ export function useOfflineLedger({
 
       await db.transaction('rw', db.customers, db.transactions, db.syncQueue, async () => {
         await db.transactions.add(tx);
-        if (options.startsNewCycle) {
+        if (startsNewCycle) {
           await db.customers.update(customerId, {
             currentCycle: summary.currentCycle + 1,
             cycleStartDate: localDate,

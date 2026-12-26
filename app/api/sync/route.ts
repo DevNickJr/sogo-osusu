@@ -331,6 +331,24 @@ export async function POST(request: Request) {
             continue;
           }
 
+          if (transaction.payoutType === 'FULL_CYCLE' && transaction.amount !== available) {
+            rejected.push({
+              transactionId,
+              code: 'INVALID_FULL_PAYOUT_AMOUNT',
+              reason: `Full payout must equal the exact withdrawable balance ₦${available}.`,
+            });
+            continue;
+          }
+
+          if (transaction.startsNewCycle && transaction.amount < available) {
+            rejected.push({
+              transactionId,
+              code: 'CANNOT_RESET_WITH_REMAINING_BALANCE',
+              reason: `Cannot reset cycle while ₦${available - transaction.amount} remains unpaid.`,
+            });
+            continue;
+          }
+
           const txResult = await TransactionModel.updateOne(
             { transactionId },
             {
