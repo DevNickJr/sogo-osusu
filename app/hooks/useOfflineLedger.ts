@@ -1,0 +1,981 @@
+'use client';
+
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useLiveQuery } from 'dexie-react-hooks';
+import {
+  db,
+  type CommissionBoxPosition,
+  type CommissionMode,
+  type Customer,
+  type LocalTransaction,
+  type PaymentMethod,
+  type PayoutType,
+  type PlanFrequency,
+  type SyncQueueItem,
+} from '@/app/lib/db';
+import {
+  calculatePlannedCycleCommission,
+  computeCustomerCycleSummary,
+  computeDailyReconciliation,
+  resolveCommissionBoxes,
+  splitBoxContribution,
+  type CustomerCycleSummary,
+  type DailyReconciliationSummary,
+} from '@/app/lib/ledger';
+import { generateId, toLocalDateString } from '@/app/lib/format';
+import { getDeviceName, getOrCreateDeviceId } from '@/app/lib/device';
+
+export type ActionResult<T = undefined> =
+  | { ok: true; data: T }
+  | {
+      ok: false;
+      code:
+        | 'VALIDATION_ERROR'
+        | 'NOT_FOUND'
+        | 'CARD_FULL'
+        | 'BOX_ALREADY_MARKED'
+        | 'ALREADY_MARKED_TODAY'
+        | 'PAYOUT_EXCEEDS_BALANCE'
+        | 'DEVICE_MISMATCH'
+        | 'OFFLINE'
+        | 'SYNC_ERROR';
+      message: string;
+      meta?: Record<string, unknown>;
+    };
+
+export interface CreateCustomerInput {
+  name: string;
+  phone: string;
+  address?: string;
+  planFrequency: PlanFrequency;
+  planAmount: number;
+  totalBoxes: number;
+  commissionMode: CommissionMode;
+  commissionBoxPosition: CommissionBoxPosition;
+  commissionBoxCount?: number;
+  customCommissionBoxes?: number[];
+  fixedCommissionAmount?: number;
+  notes?: string;
+}
+
+export interface MarkBoxOptions {
+  boxNumber?: number; // Defaults to next unmarked box
+  confirmDuplicateToday?: boolean;
+  paymentMethod?: PaymentMethod;
+  note?: string;
+}
+
+export interface RecordPayoutOptions {
+  amount: number;
+  payoutType: PayoutType;
+  startsNewCycle: boolean;
+  paymentMethod: PaymentMethod;
+  note?: string;
+}
+
+export interface UseOfflineLedgerOptions {
+  ownerId: string;
+  isCloudEnabled: boolean; // True when signed into MongoDB account; false in local-only mode
+  onDeviceMismatch?: (activeDeviceName?: string) => void;
+}
+
+export interface SyncFeedback {
+  status: 'idle' | 'syncing' | 'success' | 'error' | 'locked';
+  message?: string;
+  lastSyncedAt?: string;
+}
+
+function subscribeOnlineStatus(callback: () => void) {
+  window.addEventListener('online', callback);
+  window.addEventListener('offline', callback);
+  return () => {
+    window.removeEventListener('online', callback);
+    window.removeEventListener('offline', callback);
+  };
+}
+
+function getOnlineSnapshot(): boolean {
+  return typeof navigator === 'undefined' ? true : navigator.onLine;
+}
+
+function getServerOnlineSnapshot(): boolean {
+  return true;
+}
+
+function getTodaySnapshot(): string {
+  return toLocalDateString();
+}
+
+function getServerTodaySnapshot(): string {
+  return '';
+}
+
+function subscribeDayChange(callback: () => void) {
+  // Check once per minute in case the collector keeps the app open past midnight
+  const id = window.setInterval(callback, 60_000);
+  return () => window.clearInterval(id);
+}
+
+const SYNC_BATCH_SIZE = 50;
+
+export function useOfflineLedger({
+  ownerId,
+  isCloudEnabled,
+  onDeviceMismatch,
+}: UseOfflineLedgerOptions) {
+  const isOnline = useSyncExternalStore(
+    subscribeOnlineStatus,
+    getOnlineSnapshot,
+    getServerOnlineSnapshot
+  );
+  const today = useSyncExternalStore(
+    subscribeDayChange,
+    getTodaySnapshot,
+    getServerTodaySnapshot
+  );
+  const [isSyncing, setIsSyncing] = useState<boolean>(false);
+  const [deviceLocked, setDeviceLocked] = useState<boolean>(false);
+  const [activeDeviceName, setActiveDeviceName] = useState<string | null>(null);
+  const [syncFeedback, setSyncFeedback] = useState<SyncFeedback>({ status: 'idle' });
+  const syncInFlightRef = useRef(false);
+
+  // Load last synced timestamp from Dexie meta table
+  useEffect(() => {
+    db.meta
+      .get(`lastSyncedAt:${ownerId}`)
+      .then((entry) => {
+        if (entry?.value) {
+          setSyncFeedback((prev) =>
+            prev.lastSyncedAt ? prev : { ...prev, lastSyncedAt: entry.value }
+          );
+        }
+      })
+      .catch(() => undefined);
+  }, [ownerId]);
+
+  // Reactive IndexedDB queries (sub-50ms local reads)
+  const customers = useLiveQuery(
+    async () => {
+      const list = await db.customers.where('ownerId').equals(ownerId).toArray();
+      return list.sort((a, b) => a.name.localeCompare(b.name));
+    },
+    [ownerId],
+    [] as Customer[]
+  );
+
+  const transactions = useLiveQuery(
+    async () => {
+      return db.transactions.where('ownerId').equals(ownerId).toArray();
+    },
+    [ownerId],
+    [] as LocalTransaction[]
+  );
+
+  const syncQueue = useLiveQuery(
+    async () => {
+      const items = await db.syncQueue.where('ownerId').equals(ownerId).toArray();
+      return items.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    },
+    [ownerId],
+    [] as SyncQueueItem[]
+  );
+
+  // Map customers by ID for O(1) lookup
+  const customersById = useMemo(() => {
+    const map = new Map<string, Customer>();
+    for (const c of customers) map.set(c.id, c);
+    return map;
+  }, [customers]);
+
+  // Group transactions by customerId for fast card derivation
+  const summariesByCustomerId = useMemo(() => {
+    const grouped = new Map<string, LocalTransaction[]>();
+    for (const tx of transactions) {
+      const existing = grouped.get(tx.customerId);
+      if (existing) existing.push(tx);
+      else grouped.set(tx.customerId, [tx]);
+    }
+
+    const result = new Map<string, CustomerCycleSummary>();
+    for (const customer of customers) {
+      result.set(
+        customer.id,
+        computeCustomerCycleSummary(customer, grouped.get(customer.id) ?? [], today)
+      );
+    }
+    return result;
+  }, [customers, transactions, today]);
+
+  const pendingSyncCount = useMemo(
+    () => syncQueue.filter((q) => q.status === 'PENDING' || q.status === 'SYNCING').length,
+    [syncQueue]
+  );
+
+  const failedSyncCount = useMemo(
+    () => syncQueue.filter((q) => q.status === 'FAILED').length,
+    [syncQueue]
+  );
+
+  const getDailyReconciliation = useCallback(
+    (date: string = today): DailyReconciliationSummary => {
+      return computeDailyReconciliation(transactions, customersById, date);
+    },
+    [transactions, customersById, today]
+  );
+
+  /**
+   * Batches pending items in syncQueue to POST /api/sync.
+   * Idempotent & safe to call repeatedly.
+   */
+  const syncNow = useCallback(
+    async (options?: { includeFailed?: boolean }): Promise<ActionResult<{ synced: number }>> => {
+      if (!isCloudEnabled) {
+        return {
+          ok: false,
+          code: 'OFFLINE',
+          message: 'Local-only mode is active. Sign in to sync with cloud.',
+        };
+      }
+      if (typeof window === 'undefined' || !window.navigator.onLine) {
+        return {
+          ok: false,
+          code: 'OFFLINE',
+          message: 'You are offline. Changes are saved safely on this device.',
+        };
+      }
+      if (syncInFlightRef.current) {
+        return { ok: true, data: { synced: 0 } };
+      }
+
+      syncInFlightRef.current = true;
+      setIsSyncing(true);
+      setSyncFeedback((prev) => ({ ...prev, status: 'syncing', message: 'Syncing ledger...' }));
+
+      let totalAcked = 0;
+
+      try {
+        const deviceId = getOrCreateDeviceId();
+        const deviceName = getDeviceName();
+
+        const allowedStatuses = options?.includeFailed
+          ? ['PENDING', 'FAILED']
+          : ['PENDING'];
+
+        const candidates = (await db.syncQueue.where('ownerId').equals(ownerId).toArray())
+          .filter((item) => allowedStatuses.includes(item.status))
+          .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+
+        if (candidates.length === 0) {
+          setSyncFeedback((prev) => ({
+            ...prev,
+            status: 'success',
+            message: 'All records up to date.',
+          }));
+          return { ok: true, data: { synced: 0 } };
+        }
+
+        // Process in ordered batches
+        for (let i = 0; i < candidates.length; i += SYNC_BATCH_SIZE) {
+          const batch = candidates.slice(i, i + SYNC_BATCH_SIZE);
+          const batchIds = batch.map((item) => item.id!).filter(Boolean);
+
+          // Mark batch syncing
+          await db.syncQueue.bulkUpdate(
+            batchIds.map((id) => ({
+              key: id,
+              changes: { status: 'SYNCING' as const, updatedAt: new Date().toISOString() },
+            }))
+          );
+
+          const res = await fetch('/api/sync', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'x-device-id': deviceId,
+              'x-device-name': deviceName,
+            },
+            body: JSON.stringify({
+              deviceId,
+              items: batch.map((item) => ({
+                transactionId: item.transactionId,
+                action: item.action,
+                payload: item.payload,
+                createdAt: item.createdAt,
+              })),
+            }),
+          });
+
+          if (res.status === 409) {
+            const errData = (await res.json().catch(() => ({}))) as {
+              error?: string;
+              message?: string;
+              activeDeviceName?: string;
+            };
+            // Restore items back to PENDING so nothing is lost
+            await db.syncQueue.bulkUpdate(
+              batchIds.map((id) => ({
+                key: id,
+                changes: { status: 'PENDING' as const, updatedAt: new Date().toISOString() },
+              }))
+            );
+
+            if (errData.error === 'DEVICE_MISMATCH') {
+              setDeviceLocked(true);
+              setActiveDeviceName(errData.activeDeviceName ?? 'Another device');
+              setSyncFeedback({
+                status: 'locked',
+                message: errData.message ?? 'Account is active on another device.',
+              });
+              onDeviceMismatch?.(errData.activeDeviceName);
+              return {
+                ok: false,
+                code: 'DEVICE_MISMATCH',
+                message: errData.message ?? 'Account is active on another device.',
+              };
+            }
+          }
+
+          if (!res.ok) {
+            const errData = (await res.json().catch(() => ({}))) as { message?: string };
+            const errMsg = errData.message || `Sync failed (HTTP ${res.status})`;
+            await db.syncQueue.bulkUpdate(
+              batch.map((item) => ({
+                key: item.id!,
+                changes: {
+                  status: 'PENDING' as const,
+                  attempts: (item.attempts ?? 0) + 1,
+                  lastError: errMsg,
+                  updatedAt: new Date().toISOString(),
+                },
+              }))
+            );
+            throw new Error(errMsg);
+          }
+
+          const data = (await res.json()) as {
+            ackedIds: string[];
+            duplicateIds: string[];
+            rejected: { transactionId: string; code: string; reason: string }[];
+            syncedAt: string;
+          };
+
+          const resolvedSet = new Set([...data.ackedIds, ...data.duplicateIds]);
+          const rejectedMap = new Map(data.rejected.map((r) => [r.transactionId, r]));
+
+          await db.transaction('rw', db.syncQueue, db.transactions, db.customers, db.meta, async () => {
+            for (const item of batch) {
+              if (resolvedSet.has(item.transactionId)) {
+                totalAcked += 1;
+                if (item.id != null) {
+                  await db.syncQueue.delete(item.id);
+                }
+                await db.transactions.update(item.transactionId, { synced: true });
+                if (item.action === 'CREATE_CUSTOMER' && item.payload.type === 'CREATE_CUSTOMER') {
+                  await db.customers.update(item.payload.customer.id, { synced: true });
+                }
+              } else {
+                const rejection = rejectedMap.get(item.transactionId);
+                if (item.id != null) {
+                  await db.syncQueue.update(item.id, {
+                    status: 'FAILED',
+                    attempts: (item.attempts ?? 0) + 1,
+                    lastError: rejection?.reason ?? 'Rejected by server',
+                    updatedAt: new Date().toISOString(),
+                  });
+                }
+              }
+            }
+
+            if (data.syncedAt) {
+              await db.meta.put({ key: `lastSyncedAt:${ownerId}`, value: data.syncedAt });
+            }
+          });
+
+          setDeviceLocked(false);
+          setActiveDeviceName(null);
+          setSyncFeedback({
+            status: data.rejected.length > 0 ? 'error' : 'success',
+            message:
+              data.rejected.length > 0
+                ? `${totalAcked} synced, ${data.rejected.length} need review.`
+                : `Synced ${totalAcked} record${totalAcked === 1 ? '' : 's'}.`,
+            lastSyncedAt: data.syncedAt,
+          });
+        }
+
+        return { ok: true, data: { synced: totalAcked } };
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Network error during sync.';
+        setSyncFeedback((prev) => ({ ...prev, status: 'error', message }));
+        return { ok: false, code: 'SYNC_ERROR', message };
+      } finally {
+        syncInFlightRef.current = false;
+        setIsSyncing(false);
+      }
+    },
+    [isCloudEnabled, ownerId, onDeviceMismatch]
+  );
+
+  /**
+   * Pulls authoritative server snapshot from GET /api/bootstrap and merges cleanly into Dexie
+   * without overwriting any pending local offline transactions.
+   */
+  const pullBootstrap = useCallback(async (): Promise<ActionResult<{ customers: number; transactions: number }>> => {
+    if (!isCloudEnabled) {
+      return { ok: false, code: 'OFFLINE', message: 'Sign in to pull cloud records.' };
+    }
+    if (typeof window === 'undefined' || !window.navigator.onLine) {
+      return { ok: false, code: 'OFFLINE', message: 'Connect to the internet to refresh from cloud.' };
+    }
+
+    try {
+      const deviceId = getOrCreateDeviceId();
+      const deviceName = getDeviceName();
+
+      const res = await fetch('/api/bootstrap', {
+        method: 'GET',
+        headers: {
+          'x-device-id': deviceId,
+          'x-device-name': deviceName,
+        },
+        cache: 'no-store',
+      });
+
+      if (res.status === 409) {
+        const errData = (await res.json().catch(() => ({}))) as {
+          message?: string;
+          activeDeviceName?: string;
+        };
+        setDeviceLocked(true);
+        setActiveDeviceName(errData.activeDeviceName ?? 'Another device');
+        setSyncFeedback({
+          status: 'locked',
+          message: errData.message ?? 'Account is active on another device.',
+        });
+        onDeviceMismatch?.(errData.activeDeviceName);
+        return {
+          ok: false,
+          code: 'DEVICE_MISMATCH',
+          message: errData.message ?? 'Account locked to another device.',
+        };
+      }
+
+      if (!res.ok) {
+        const errData = (await res.json().catch(() => ({}))) as { message?: string };
+        return {
+          ok: false,
+          code: 'SYNC_ERROR',
+          message: errData.message ?? 'Failed to pull data from server.',
+        };
+      }
+
+      const data = (await res.json()) as {
+        customers: Customer[];
+        transactions: LocalTransaction[];
+        pulledAt: string;
+      };
+
+      await db.transaction('rw', db.customers, db.transactions, db.meta, async () => {
+        for (const remoteCustomer of data.customers) {
+          const local = await db.customers.get(remoteCustomer.id);
+          // Preserve unsynced local creation
+          if (!local || local.synced) {
+            await db.customers.put({ ...remoteCustomer, ownerId, synced: true });
+          }
+        }
+
+        for (const remoteTx of data.transactions) {
+          const local = await db.transactions.get(remoteTx.id);
+          if (!local) {
+            await db.transactions.put({ ...remoteTx, ownerId, synced: true });
+          } else if (!local.synced) {
+            await db.transactions.update(remoteTx.id, { synced: true });
+          }
+        }
+
+        await db.meta.put({ key: `lastSyncedAt:${ownerId}`, value: data.pulledAt });
+      });
+
+      setDeviceLocked(false);
+      setActiveDeviceName(null);
+      setSyncFeedback({
+        status: 'success',
+        message: 'Cloud data refreshed.',
+        lastSyncedAt: data.pulledAt,
+      });
+
+      return {
+        ok: true,
+        data: { customers: data.customers.length, transactions: data.transactions.length },
+      };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Unable to pull cloud data.';
+      return { ok: false, code: 'SYNC_ERROR', message };
+    }
+  }, [isCloudEnabled, ownerId, onDeviceMismatch]);
+
+  // Auto-sync whenever connection returns, cloud auth is ready, and pending items exist
+  useEffect(() => {
+    if (!isCloudEnabled || !isOnline || deviceLocked || pendingSyncCount === 0) return;
+
+    const timer = window.setTimeout(() => {
+      void syncNow();
+    }, 600);
+
+    return () => window.clearTimeout(timer);
+  }, [isCloudEnabled, isOnline, deviceLocked, pendingSyncCount, syncNow]);
+
+  // Periodic background retry every 45s while online with pending items
+  useEffect(() => {
+    if (!isCloudEnabled || !isOnline || deviceLocked) return;
+
+    const interval = window.setInterval(() => {
+      if (pendingSyncCount > 0 && !syncInFlightRef.current) {
+        void syncNow();
+      }
+    }, 45_000);
+
+    return () => window.clearInterval(interval);
+  }, [isCloudEnabled, isOnline, deviceLocked, pendingSyncCount, syncNow]);
+
+  const retryFailedItems = useCallback(async () => {
+    const failed = (await db.syncQueue.where('ownerId').equals(ownerId).toArray()).filter(
+      (q) => q.status === 'FAILED'
+    );
+    if (failed.length === 0) return syncNow();
+
+    await db.syncQueue.bulkUpdate(
+      failed.map((item) => ({
+        key: item.id!,
+        changes: { status: 'PENDING' as const, updatedAt: new Date().toISOString() },
+      }))
+    );
+    return syncNow();
+  }, [ownerId, syncNow]);
+
+  /**
+   * Creates a new customer locally in Dexie (<50ms) and appends CREATE_CUSTOMER to syncQueue.
+   */
+  const createCustomer = useCallback(
+    async (input: CreateCustomerInput): Promise<ActionResult<Customer>> => {
+      const name = input.name.trim();
+      const phone = input.phone.trim();
+      const planAmount = Math.round(input.planAmount);
+      const totalBoxes = Math.floor(input.totalBoxes);
+
+      if (name.length < 2) {
+        return { ok: false, code: 'VALIDATION_ERROR', message: 'Enter at least 2 characters for customer name.' };
+      }
+      if (phone.length < 7) {
+        return { ok: false, code: 'VALIDATION_ERROR', message: 'Enter a valid phone number.' };
+      }
+      if (!Number.isFinite(planAmount) || planAmount <= 0) {
+        return { ok: false, code: 'VALIDATION_ERROR', message: 'Contribution amount must be greater than ₦0.' };
+      }
+      if (!Number.isFinite(totalBoxes) || totalBoxes < 1 || totalBoxes > 366) {
+        return { ok: false, code: 'VALIDATION_ERROR', message: 'Boxes per cycle must be between 1 and 366.' };
+      }
+
+      const commissionBoxNumbers = resolveCommissionBoxes(
+        totalBoxes,
+        input.commissionMode,
+        input.commissionBoxPosition,
+        input.customCommissionBoxes ?? [],
+        input.commissionBoxCount ?? 1
+      );
+
+      const commissionAmount = calculatePlannedCycleCommission({
+        planAmount,
+        totalBoxes,
+        commissionMode: input.commissionMode,
+        commissionBoxNumbers,
+        commissionAmount: Math.round(input.fixedCommissionAmount ?? 0),
+      });
+
+      if (commissionAmount > planAmount * totalBoxes) {
+        return {
+          ok: false,
+          code: 'VALIDATION_ERROR',
+          message: 'Collector commission cannot exceed total cycle savings.',
+        };
+      }
+
+      const now = new Date().toISOString();
+      const localDate = toLocalDateString();
+      const customerId = generateId();
+      const transactionId = generateId();
+
+      const customer: Customer = {
+        id: customerId,
+        ownerId,
+        name,
+        phone,
+        address: (input.address ?? '').trim(),
+        planFrequency: input.planFrequency,
+        planAmount,
+        totalBoxes,
+        commissionMode: input.commissionMode,
+        commissionBoxPosition: input.commissionBoxPosition,
+        commissionBoxNumbers,
+        commissionAmount,
+        currentCycle: 1,
+        cycleStartDate: localDate,
+        active: true,
+        notes: input.notes?.trim() || undefined,
+        createdAt: now,
+        updatedAt: now,
+        synced: false,
+      };
+
+      const tx: LocalTransaction = {
+        id: transactionId,
+        ownerId,
+        customerId,
+        type: 'CREATE_CUSTOMER',
+        cycle: 1,
+        amount: 0,
+        savingsAmount: 0,
+        commissionAmount: 0,
+        note: `Enrolled on ${input.planFrequency.toLowerCase()} plan`,
+        localDate,
+        timestamp: now,
+        synced: false,
+      };
+
+      const queueItem: SyncQueueItem = {
+        transactionId,
+        ownerId,
+        action: 'CREATE_CUSTOMER',
+        payload: {
+          type: 'CREATE_CUSTOMER',
+          customer,
+          transaction: tx,
+        },
+        status: 'PENDING',
+        attempts: 0,
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      await db.transaction('rw', db.customers, db.transactions, db.syncQueue, async () => {
+        await db.customers.add(customer);
+        await db.transactions.add(tx);
+        await db.syncQueue.add(queueItem);
+      });
+
+      return { ok: true, data: customer };
+    },
+    [ownerId]
+  );
+
+  /**
+   * Marks a box on the customer's active digital savings card.
+   * Performs full offline validation before writing to Dexie.
+   */
+  const markBox = useCallback(
+    async (
+      customerId: string,
+      options?: MarkBoxOptions
+    ): Promise<ActionResult<LocalTransaction>> => {
+      const customer = await db.customers.get(customerId);
+      if (!customer) {
+        return { ok: false, code: 'NOT_FOUND', message: 'Customer not found.' };
+      }
+
+      const existingTxs = await db.transactions
+        .where('customerId')
+        .equals(customerId)
+        .toArray();
+
+      const localDate = toLocalDateString();
+      const summary = computeCustomerCycleSummary(customer, existingTxs, localDate);
+
+      // Block marking beyond card capacity (e.g., Box #32 on a 31-box card)
+      if (summary.completedBoxesCount >= customer.totalBoxes) {
+        return {
+          ok: false,
+          code: 'CARD_FULL',
+          message: `Card is complete (${customer.totalBoxes}/${customer.totalBoxes} boxes marked). Record a payout to reset for Cycle #${summary.currentCycle + 1}.`,
+        };
+      }
+
+      const targetBox = options?.boxNumber ?? summary.nextBoxNumber;
+      if (!targetBox || targetBox < 1 || targetBox > customer.totalBoxes) {
+        return {
+          ok: false,
+          code: 'CARD_FULL',
+          message: `Cannot mark Box #${targetBox ?? customer.totalBoxes + 1} on a ${customer.totalBoxes}-box card.`,
+        };
+      }
+
+      if (summary.markedBoxesMap.has(targetBox)) {
+        return {
+          ok: false,
+          code: 'BOX_ALREADY_MARKED',
+          message: `Box #${targetBox} is already marked for Cycle #${summary.currentCycle}.`,
+        };
+      }
+
+      // Double-tap / same-day duplicate safeguard
+      if (summary.isPaidToday && !options?.confirmDuplicateToday) {
+        return {
+          ok: false,
+          code: 'ALREADY_MARKED_TODAY',
+          message: `${customer.name} already paid today. Confirm to mark Box #${targetBox} as an extra/catch-up payment.`,
+          meta: { boxNumber: targetBox },
+        };
+      }
+
+      const { isCommissionBox, savingsAmount, commissionAmount } = splitBoxContribution(
+        customer,
+        targetBox,
+        summary.totalCommissionCollected
+      );
+
+      const now = new Date().toISOString();
+      const transactionId = generateId();
+
+      const tx: LocalTransaction = {
+        id: transactionId,
+        ownerId,
+        customerId,
+        type: 'MARK_BOX',
+        cycle: summary.currentCycle,
+        amount: customer.planAmount,
+        boxNumber: targetBox,
+        isCommissionBox,
+        savingsAmount,
+        commissionAmount,
+        paymentMethod: options?.paymentMethod ?? 'CASH',
+        note: options?.note?.trim() || undefined,
+        localDate,
+        timestamp: now,
+        synced: false,
+      };
+
+      const queueItem: SyncQueueItem = {
+        transactionId,
+        ownerId,
+        action: 'MARK_BOX',
+        payload: {
+          type: 'MARK_BOX',
+          transaction: tx,
+        },
+        status: 'PENDING',
+        attempts: 0,
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      await db.transaction('rw', db.customers, db.transactions, db.syncQueue, async () => {
+        await db.transactions.add(tx);
+        await db.customers.update(customerId, {
+          lastPaidDate: localDate,
+          updatedAt: now,
+        });
+        await db.syncQueue.add(queueItem);
+      });
+
+      return { ok: true, data: tx };
+    },
+    [ownerId]
+  );
+
+  /**
+   * Records a full or partial customer payout/withdrawal.
+   * Strictly validates against net withdrawable balance (excluding collector commission).
+   */
+  const recordPayout = useCallback(
+    async (
+      customerId: string,
+      options: RecordPayoutOptions
+    ): Promise<ActionResult<LocalTransaction>> => {
+      const customer = await db.customers.get(customerId);
+      if (!customer) {
+        return { ok: false, code: 'NOT_FOUND', message: 'Customer not found.' };
+      }
+
+      const amount = Math.round(options.amount);
+      if (!Number.isFinite(amount) || amount <= 0) {
+        return {
+          ok: false,
+          code: 'VALIDATION_ERROR',
+          message: 'Payout amount must be greater than ₦0.',
+        };
+      }
+
+      const existingTxs = await db.transactions
+        .where('customerId')
+        .equals(customerId)
+        .toArray();
+      const localDate = toLocalDateString();
+      const summary = computeCustomerCycleSummary(customer, existingTxs, localDate);
+
+      if (amount > summary.withdrawableBalance) {
+        return {
+          ok: false,
+          code: 'PAYOUT_EXCEEDS_BALANCE',
+          message: `Amount exceeds customer's withdrawable balance of ₦${summary.withdrawableBalance.toLocaleString('en-NG')}.`,
+          meta: { withdrawableBalance: summary.withdrawableBalance },
+        };
+      }
+
+      const now = new Date().toISOString();
+      const transactionId = generateId();
+
+      const tx: LocalTransaction = {
+        id: transactionId,
+        ownerId,
+        customerId,
+        type: 'PAYOUT',
+        cycle: summary.currentCycle,
+        amount,
+        savingsAmount: 0,
+        commissionAmount: 0,
+        payoutType: options.payoutType,
+        startsNewCycle: options.startsNewCycle,
+        paymentMethod: options.paymentMethod,
+        note: options.note?.trim() || undefined,
+        localDate,
+        timestamp: now,
+        synced: false,
+      };
+
+      const queueItem: SyncQueueItem = {
+        transactionId,
+        ownerId,
+        action: 'PAYOUT',
+        payload: {
+          type: 'PAYOUT',
+          transaction: tx,
+        },
+        status: 'PENDING',
+        attempts: 0,
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      await db.transaction('rw', db.customers, db.transactions, db.syncQueue, async () => {
+        await db.transactions.add(tx);
+        if (options.startsNewCycle) {
+          await db.customers.update(customerId, {
+            currentCycle: summary.currentCycle + 1,
+            cycleStartDate: localDate,
+            updatedAt: now,
+          });
+        }
+        await db.syncQueue.add(queueItem);
+      });
+
+      return { ok: true, data: tx };
+    },
+    [ownerId]
+  );
+
+  /**
+   * User-initiated sample market data loader for trying Local-Only Mode quickly.
+   */
+  const seedDemoCustomers = useCallback(async () => {
+    const samples: Array<{ input: CreateCustomerInput; prefillBoxes: number }> = [
+      {
+        input: {
+          name: 'Mama Ngozi Okeke',
+          phone: '08034561290',
+          address: 'Balogun Line B, Shop 14',
+          planFrequency: 'DAILY',
+          planAmount: 2000,
+          totalBoxes: 31,
+          commissionMode: 'BOX',
+          commissionBoxPosition: 'LAST',
+          commissionBoxCount: 1,
+        },
+        prefillBoxes: 12,
+      },
+      {
+        input: {
+          name: 'Baba Wale Adeyemi',
+          phone: '08027894411',
+          address: 'Ketu Mile 12, Stall 8',
+          planFrequency: 'DAILY',
+          planAmount: 5000,
+          totalBoxes: 31,
+          commissionMode: 'BOX',
+          commissionBoxPosition: 'FIRST',
+          commissionBoxCount: 1,
+        },
+        prefillBoxes: 30,
+      },
+      {
+        input: {
+          name: 'Chinedu Provisions',
+          phone: '08142239876',
+          address: 'Oshodi Market Gate 3',
+          planFrequency: 'WEEKLY',
+          planAmount: 10000,
+          totalBoxes: 5,
+          commissionMode: 'FIXED',
+          commissionBoxPosition: 'LAST',
+          fixedCommissionAmount: 2500,
+        },
+        prefillBoxes: 3,
+      },
+      {
+        input: {
+          name: 'Hajia Fatima Bello',
+          phone: '07063321045',
+          address: 'Tejuosho Annex, Room 22',
+          planFrequency: 'MONTHLY',
+          planAmount: 20000,
+          totalBoxes: 12,
+          commissionMode: 'BOX',
+          commissionBoxPosition: 'LAST',
+          commissionBoxCount: 1,
+        },
+        prefillBoxes: 4,
+      },
+    ];
+
+    for (const sample of samples) {
+      const created = await createCustomer(sample.input);
+      if (created.ok) {
+        for (let b = 1; b <= sample.prefillBoxes; b += 1) {
+          await markBox(created.data.id, {
+            boxNumber: b,
+            confirmDuplicateToday: true,
+          });
+        }
+      }
+    }
+  }, [createCustomer, markBox]);
+
+  const clearDeviceLock = useCallback(() => {
+    setDeviceLocked(false);
+    setActiveDeviceName(null);
+    setSyncFeedback((prev) => ({ ...prev, status: 'idle', message: undefined }));
+  }, []);
+
+  return {
+    customers,
+    customersById,
+    transactions,
+    syncQueue,
+    summariesByCustomerId,
+    isOnline,
+    isSyncing,
+    pendingSyncCount,
+    failedSyncCount,
+    deviceLocked,
+    activeDeviceName,
+    syncFeedback,
+    today,
+    createCustomer,
+    markBox,
+    recordPayout,
+    syncNow,
+    pullBootstrap,
+    retryFailedItems,
+    getDailyReconciliation,
+    seedDemoCustomers,
+    clearDeviceLock,
+  };
+}
