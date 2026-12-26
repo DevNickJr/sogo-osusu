@@ -13,10 +13,27 @@ export function getOrCreateDeviceId(): string {
   return id;
 }
 
+/**
+ * Ensures HTTP header values strictly use printable ASCII (safe for Fetch API ISO-8859-1 requirement).
+ */
+export function sanitizeHeaderValue(value: string): string {
+  return value
+    .replaceAll('\u2022', '-') // bullet -> ASCII hyphen
+    .replace(/[^\x20-\x7E]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 export function getDeviceName(): string {
   if (typeof window === 'undefined') return 'Unknown Device';
   const stored = window.localStorage.getItem(DEVICE_NAME_KEY);
-  if (stored) return stored;
+  if (stored) {
+    const cleaned = sanitizeHeaderValue(stored);
+    if (cleaned !== stored) {
+      window.localStorage.setItem(DEVICE_NAME_KEY, cleaned || 'Collector Device');
+    }
+    return cleaned || 'Collector Device';
+  }
 
   const ua = window.navigator.userAgent || '';
   let os = 'Phone';
@@ -31,15 +48,15 @@ export function getDeviceName(): string {
   else if (/safari/i.test(ua) && !/chrome/i.test(ua)) browser = 'Safari';
   else if (/firefox/i.test(ua)) browser = 'Firefox';
 
-  const name = `${os} • ${browser}`;
+  const name = `${os} - ${browser}`;
   window.localStorage.setItem(DEVICE_NAME_KEY, name);
   return name;
 }
 
 export function setCustomDeviceName(name: string): void {
   if (typeof window === 'undefined') return;
-  const trimmed = name.trim();
-  if (trimmed) {
-    window.localStorage.setItem(DEVICE_NAME_KEY, trimmed);
+  const cleaned = sanitizeHeaderValue(name);
+  if (cleaned) {
+    window.localStorage.setItem(DEVICE_NAME_KEY, cleaned);
   }
 }

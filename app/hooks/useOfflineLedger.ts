@@ -25,7 +25,7 @@ import {
   type DailyReconciliationSummary,
 } from '@/app/lib/ledger';
 import { formatNaira, generateId, toLocalDateString } from '@/app/lib/format';
-import { getDeviceName, getOrCreateDeviceId } from '@/app/lib/device';
+import { getDeviceName, getOrCreateDeviceId, sanitizeHeaderValue } from '@/app/lib/device';
 
 export type ActionResult<T = undefined> =
   | { ok: true; data: T }
@@ -308,10 +308,11 @@ export function useOfflineLedger({
       setSyncFeedback((prev) => ({ ...prev, status: 'syncing', message: 'Syncing ledger...' }));
 
       let totalAcked = 0;
+      let activeBatchIds: number[] = [];
 
       try {
-        const deviceId = getOrCreateDeviceId();
-        const deviceName = getDeviceName();
+        const deviceId = sanitizeHeaderValue(getOrCreateDeviceId());
+        const deviceName = sanitizeHeaderValue(getDeviceName()) || 'Collector Device';
 
         // Include 'SYNCING' as recoverable because syncInFlightRef prevents concurrent runs in this tab
         const allowedStatuses = options?.includeFailed
@@ -349,6 +350,7 @@ export function useOfflineLedger({
         for (let i = 0; i < candidates.length; i += SYNC_BATCH_SIZE) {
           const batch = candidates.slice(i, i + SYNC_BATCH_SIZE);
           const batchIds = batch.map((item) => item.id!).filter(Boolean);
+          activeBatchIds = batchIds;
 
           // Mark batch syncing
           await db.syncQueue.bulkUpdate(
@@ -467,6 +469,7 @@ export function useOfflineLedger({
 
           setDeviceLocked(false);
           setActiveDeviceName(null);
+          activeBatchIds = [];
           setSyncFeedback({
             status: data.rejected.length > 0 ? 'error' : 'success',
             message:
@@ -480,6 +483,20 @@ export function useOfflineLedger({
         return { ok: true, data: { synced: totalAcked } };
       } catch (err) {
         const message = err instanceof Error ? err.message : 'Network error during sync.';
+        if (activeBatchIds.length > 0) {
+          await db.syncQueue
+            .bulkUpdate(
+              activeBatchIds.map((id) => ({
+                key: id,
+                changes: {
+                  status: 'PENDING' as const,
+                  lastError: message,
+                  updatedAt: new Date().toISOString(),
+                },
+              }))
+            )
+            .catch(() => undefined);
+        }
         setSyncFeedback((prev) => ({ ...prev, status: 'error', message }));
         return { ok: false, code: 'SYNC_ERROR', message };
       } finally {
@@ -503,8 +520,8 @@ export function useOfflineLedger({
     }
 
     try {
-      const deviceId = getOrCreateDeviceId();
-      const deviceName = getDeviceName();
+      const deviceId = sanitizeHeaderValue(getOrCreateDeviceId());
+      const deviceName = sanitizeHeaderValue(getDeviceName()) || 'Collector Device';
 
       const res = await fetch('/api/bootstrap', {
         method: 'GET',
