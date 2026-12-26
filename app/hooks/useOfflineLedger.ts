@@ -84,6 +84,12 @@ export interface MarkBoxOptions {
   note?: string;
 }
 
+export interface BulkMarkBoxesOptions {
+  count: number; // Number of upcoming unmarked boxes to mark
+  paymentMethod?: PaymentMethod;
+  note?: string;
+}
+
 export interface RecordPayoutOptions {
   amount: number;
   payoutType: PayoutType;
@@ -1052,7 +1058,7 @@ export function useOfflineLedger({
         return {
           ok: false,
           code: 'CARD_FULL',
-          message: `Card is complete (${customer.totalBoxes}/${customer.totalBoxes} boxes marked). Record a payout to reset for Cycle #${summary.currentCycle + 1}.`,
+          message: `Card is complete (${customer.totalBoxes}/${customer.totalBoxes} boxes marked). Start Cycle #${summary.currentCycle + 1} (keep savings) or record a payout.`,
         };
       }
 
@@ -1134,6 +1140,236 @@ export function useOfflineLedger({
       });
 
       return { ok: true, data: tx };
+    },
+    [ownerId]
+  );
+
+  /**
+   * Atomically marks multiple upcoming unmarked boxes in the customer's active cycle
+   * (e.g., a daily customer paying 7 days / 1 week upfront).
+   * Writes individual immutable MARK_BOX events so sync, audit trails, and cash math remain exact.
+   */
+  const markBoxesBulk = useCallback(
+    async (
+      customerId: string,
+      options: BulkMarkBoxesOptions
+    ): Promise<
+      ActionResult<{
+        transactions: LocalTransaction[];
+        boxNumbers: number[];
+        totalAmount: number;
+        totalSavings: number;
+        totalCommission: number;
+      }>
+    > => {
+      const customer = await db.customers.get(customerId);
+      if (!customer) {
+        return { ok: false, code: 'NOT_FOUND', message: 'Customer not found.' };
+      }
+
+      const count = Math.floor(options.count);
+      if (!Number.isFinite(count) || count < 1) {
+        return {
+          ok: false,
+          code: 'VALIDATION_ERROR',
+          message: 'Enter at least 1 box to mark.',
+        };
+      }
+
+      const existingTxs = await db.transactions
+        .where('customerId')
+        .equals(customerId)
+        .toArray();
+      const localDate = toLocalDateString();
+      const summary = computeCustomerCycleSummary(customer, existingTxs, localDate);
+
+      const unmarkedBoxes: number[] = [];
+      for (let b = 1; b <= customer.totalBoxes; b += 1) {
+        if (!summary.markedBoxesMap.has(b)) {
+          unmarkedBoxes.push(b);
+        }
+      }
+
+      if (unmarkedBoxes.length === 0) {
+        return {
+          ok: false,
+          code: 'CARD_FULL',
+          message: `Card is already full (${customer.totalBoxes}/${customer.totalBoxes}). Start Cycle #${summary.currentCycle + 1} first.`,
+        };
+      }
+
+      if (count > unmarkedBoxes.length) {
+        return {
+          ok: false,
+          code: 'CARD_FULL',
+          message: `Only ${unmarkedBoxes.length} box${unmarkedBoxes.length === 1 ? '' : 'es'} left on Cycle #${summary.currentCycle}. Mark those first, then start Cycle #${summary.currentCycle + 1} for more.`,
+        };
+      }
+
+      const targetBoxes = unmarkedBoxes.slice(0, count);
+      const baseTimeMs = Date.now();
+      let runningCommission = summary.totalCommissionCollected;
+      let totalAmount = 0;
+      let totalSavings = 0;
+      let totalCommission = 0;
+
+      const txsToInsert: LocalTransaction[] = [];
+      const queueItemsToInsert: SyncQueueItem[] = [];
+      const defaultNote = `Bulk mark (${count} ${count === 1 ? 'box' : 'boxes'}: #${targetBoxes[0]}-${targetBoxes[targetBoxes.length - 1]})`;
+
+      for (let idx = 0; idx < targetBoxes.length; idx += 1) {
+        const boxNumber = targetBoxes[idx];
+        const { isCommissionBox, savingsAmount, commissionAmount } = splitBoxContribution(
+          customer,
+          boxNumber,
+          runningCommission
+        );
+        runningCommission += commissionAmount;
+        totalAmount += customer.planAmount;
+        totalSavings += savingsAmount;
+        totalCommission += commissionAmount;
+
+        // Offset each timestamp by 1ms to keep deterministic causal ordering
+        const ts = new Date(baseTimeMs + idx).toISOString();
+        const transactionId = generateId();
+
+        const tx: LocalTransaction = {
+          id: transactionId,
+          ownerId,
+          customerId,
+          type: 'MARK_BOX',
+          cycle: summary.currentCycle,
+          amount: customer.planAmount,
+          boxNumber,
+          isCommissionBox,
+          savingsAmount,
+          commissionAmount,
+          paymentMethod: options.paymentMethod ?? 'CASH',
+          note: options.note?.trim() || defaultNote,
+          localDate,
+          timestamp: ts,
+          synced: false,
+        };
+
+        txsToInsert.push(tx);
+        queueItemsToInsert.push({
+          transactionId,
+          ownerId,
+          action: 'MARK_BOX',
+          payload: {
+            type: 'MARK_BOX',
+            transaction: tx,
+          },
+          status: 'PENDING',
+          attempts: 0,
+          createdAt: ts,
+          updatedAt: ts,
+        });
+      }
+
+      const latestTs = new Date(baseTimeMs + targetBoxes.length).toISOString();
+
+      await db.transaction('rw', db.customers, db.transactions, db.syncQueue, async () => {
+        await db.transactions.bulkAdd(txsToInsert);
+        await db.customers.update(customerId, {
+          lastPaidDate: localDate,
+          updatedAt: latestTs,
+        });
+        await db.syncQueue.bulkAdd(queueItemsToInsert);
+      });
+
+      return {
+        ok: true,
+        data: {
+          transactions: txsToInsert,
+          boxNumbers: targetBoxes,
+          totalAmount,
+          totalSavings,
+          totalCommission,
+        },
+      };
+    },
+    [ownerId]
+  );
+
+  /**
+   * Opens the next savings cycle (fresh box card) WITHOUT forcing a payout.
+   * Customer's withdrawable balance carries over seamlessly across cycles.
+   */
+  const startNextCycle = useCallback(
+    async (
+      customerId: string,
+      note?: string
+    ): Promise<ActionResult<{ newCycle: number; carriedOverBalance: number }>> => {
+      const customer = await db.customers.get(customerId);
+      if (!customer) {
+        return { ok: false, code: 'NOT_FOUND', message: 'Customer not found.' };
+      }
+
+      const existingTxs = await db.transactions
+        .where('customerId')
+        .equals(customerId)
+        .toArray();
+      const localDate = toLocalDateString();
+      const summary = computeCustomerCycleSummary(customer, existingTxs, localDate);
+
+      if (summary.completedBoxesCount < customer.totalBoxes) {
+        return {
+          ok: false,
+          code: 'VALIDATION_ERROR',
+          message: `Finish all ${customer.totalBoxes} boxes in Cycle #${summary.currentCycle} before rolling over to Cycle #${summary.currentCycle + 1}.`,
+        };
+      }
+
+      const newCycle = summary.currentCycle + 1;
+      const now = new Date().toISOString();
+      const transactionId = generateId();
+
+      const tx: LocalTransaction = {
+        id: transactionId,
+        ownerId,
+        customerId,
+        type: 'START_NEW_CYCLE',
+        cycle: newCycle,
+        amount: 0,
+        savingsAmount: 0,
+        commissionAmount: 0,
+        note:
+          note?.trim() ||
+          `Completed Cycle #${summary.currentCycle} · Carried over ₦${summary.withdrawableBalance.toLocaleString('en-NG')}`,
+        localDate,
+        timestamp: now,
+        synced: false,
+      };
+
+      const queueItem: SyncQueueItem = {
+        transactionId,
+        ownerId,
+        action: 'START_NEW_CYCLE',
+        payload: {
+          type: 'START_NEW_CYCLE',
+          transaction: tx,
+        },
+        status: 'PENDING',
+        attempts: 0,
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      await db.transaction('rw', db.customers, db.transactions, db.syncQueue, async () => {
+        await db.transactions.add(tx);
+        await db.customers.update(customerId, {
+          currentCycle: newCycle,
+          cycleStartDate: localDate,
+          updatedAt: now,
+        });
+        await db.syncQueue.add(queueItem);
+      });
+
+      return {
+        ok: true,
+        data: { newCycle, carriedOverBalance: summary.withdrawableBalance },
+      };
     },
     [ownerId]
   );
@@ -1356,7 +1592,9 @@ export function useOfflineLedger({
     today,
     createCustomer,
     updateCustomer,
+    startNextCycle,
     markBox,
+    markBoxesBulk,
     recordPayout,
     syncNow,
     pullBootstrap,

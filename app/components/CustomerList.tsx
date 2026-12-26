@@ -384,6 +384,7 @@ export function CustomerList({
                           </span>
                           <span className="text-emerald-800">
                             {formatNaira(summary.withdrawableBalance)} saved
+                            {summary.carriedOverBalance > 0 ? ' (rolled over)' : ''}
                           </span>
                         </div>
                         <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-200">
@@ -417,7 +418,7 @@ export function CustomerList({
                         className="min-h-11 flex-[1.4] font-extrabold"
                         onClick={() => onSelectCustomer(customer.id)}
                       >
-                        Payout Ready ({formatNaira(summary.withdrawableBalance)})
+                        Full · Start Cycle #{summary.currentCycle + 1}
                       </Button>
                     ) : (
                       <Button

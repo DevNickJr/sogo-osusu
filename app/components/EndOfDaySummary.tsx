@@ -144,6 +144,12 @@ export function EndOfDaySummary() {
           <span>• Collector Commission Share</span>
           <span>{formatNaira(summary.collectorCommissionCollected)}</span>
         </div>
+        {summary.transferCollected > 0 && (
+          <div className="flex justify-between text-xs font-semibold text-slate-500">
+            <span>Bank Transfer Deposits (not in bag)</span>
+            <span>{formatNaira(summary.transferCollected)}</span>
+          </div>
+        )}
         <div className="flex justify-between border-t border-slate-200 pt-2 font-bold text-red-800">
           <span>Cash Payouts Given Today</span>
           <span>− {formatNaira(summary.cashPaidOut)}</span>

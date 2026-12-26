@@ -7,20 +7,24 @@ import {
   AlertTriangle,
   ArrowLeft,
   ArrowUpRight,
+  CalendarPlus,
   Check,
   CheckCircle2,
   Clock,
   Crown,
+  Layers,
   Lock,
   MapPin,
+  Minus,
   Phone,
+  Plus,
   RotateCcw,
   Settings2,
   X,
 } from 'lucide-react';
 import type { LocalTransaction, PaymentMethod, PayoutType } from '@/app/lib/db';
 import { formatNaira, formatShortDate, formatTime } from '@/app/lib/format';
-import { PLAN_DEFAULTS } from '@/app/lib/ledger';
+import { PLAN_DEFAULTS, splitBoxContribution } from '@/app/lib/ledger';
 import { cn } from '@/app/lib/utils';
 import { useApp } from '@/app/providers/AppProvider';
 import { Badge } from './ui/badge';
@@ -39,11 +43,16 @@ export function DigitalCardModal({
   onNotify,
 }: DigitalCardModalProps) {
   const { ledger } = useApp();
-  const { customersById, summariesByCustomerId, markBox, recordPayout } = ledger;
+  const { customersById, summariesByCustomerId, markBox, markBoxesBulk, recordPayout, startNextCycle } = ledger;
 
   const [selectedPaidTx, setSelectedPaidTx] = useState<LocalTransaction | null>(null);
   const [duplicateConfirmBox, setDuplicateConfirmBox] = useState<number | null>(null);
   const [showPayoutForm, setShowPayoutForm] = useState(false);
+  const [showBulkForm, setShowBulkForm] = useState(false);
+  const [bulkCount, setBulkCount] = useState(7);
+  const [bulkPaymentMethod, setBulkPaymentMethod] = useState<PaymentMethod>('CASH');
+  const [bulkNote, setBulkNote] = useState('');
+  const [bulkError, setBulkError] = useState<string | null>(null);
   const [payoutType, setPayoutType] = useState<PayoutType>('FULL_CYCLE');
   const [payoutAmountStr, setPayoutAmountStr] = useState('');
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('CASH');
@@ -63,6 +72,63 @@ export function DigitalCardModal({
     return Array.from({ length: customer.totalBoxes }, (_, i) => i + 1);
   }, [customer]);
 
+  const unmarkedBoxes = useMemo(() => {
+    if (!customer || !summary) return [];
+    return boxes.filter((b) => !summary.markedBoxesMap.has(b));
+  }, [boxes, customer, summary]);
+
+  const bulkPresets = useMemo(() => {
+    if (!customer) return [];
+    const max = unmarkedBoxes.length;
+    if (max <= 0) return [];
+
+    const candidates =
+      customer.planFrequency === 'DAILY'
+        ? [
+            { count: 3, label: '3 days' },
+            { count: 5, label: '5 days' },
+            { count: 7, label: '1 week (7)' },
+            { count: 14, label: '2 wks (14)' },
+          ]
+        : customer.planFrequency === 'WEEKLY'
+          ? [
+              { count: 2, label: '2 weeks' },
+              { count: 3, label: '3 weeks' },
+            ]
+          : [
+              { count: 2, label: '2 months' },
+              { count: 3, label: '3 months' },
+              { count: 6, label: '6 months' },
+            ];
+
+    const list = candidates.filter((p) => p.count < max);
+    list.push({ count: max, label: `Rest (${max})` });
+    return list;
+  }, [customer, unmarkedBoxes.length]);
+
+  const bulkPreview = useMemo(() => {
+    if (!customer || !summary) {
+      return { targetBoxes: [] as number[], totalAmount: 0, totalSavings: 0, totalCommission: 0 };
+    }
+    const clamped = Math.max(0, Math.min(bulkCount, unmarkedBoxes.length));
+    const targetBoxes = unmarkedBoxes.slice(0, clamped);
+    let runningComm = summary.totalCommissionCollected;
+    let totalSavings = 0;
+    let totalCommission = 0;
+    for (const boxNum of targetBoxes) {
+      const split = splitBoxContribution(customer, boxNum, runningComm);
+      runningComm += split.commissionAmount;
+      totalSavings += split.savingsAmount;
+      totalCommission += split.commissionAmount;
+    }
+    return {
+      targetBoxes,
+      totalAmount: targetBoxes.length * customer.planAmount,
+      totalSavings,
+      totalCommission,
+    };
+  }, [customer, summary, bulkCount, unmarkedBoxes]);
+
   function showBanner(message: string, tone: 'success' | 'warning' | 'error' = 'success') {
     setInlineBanner({ message, tone });
     onNotify(message, tone);
@@ -70,11 +136,72 @@ export function DigitalCardModal({
 
   function handleClose() {
     setShowPayoutForm(false);
+    setShowBulkForm(false);
+    setBulkError(null);
     setSelectedPaidTx(null);
     setDuplicateConfirmBox(null);
     setPayoutError(null);
     setInlineBanner(null);
     onClose();
+  }
+
+  function openBulkMark() {
+    if (!customer || unmarkedBoxes.length === 0) return;
+    const defaultCount =
+      customer.planFrequency === 'DAILY' ? 7 : customer.planFrequency === 'WEEKLY' ? 2 : 2;
+    setBulkCount(Math.min(defaultCount, unmarkedBoxes.length));
+    setBulkPaymentMethod('CASH');
+    setBulkNote('');
+    setBulkError(null);
+    setShowPayoutForm(false);
+    setSelectedPaidTx(null);
+    setDuplicateConfirmBox(null);
+    setShowBulkForm(true);
+  }
+
+  async function handleSubmitBulkMark(e: FormEvent) {
+    e.preventDefault();
+    if (!customer || !summary) return;
+    setBulkError(null);
+
+    if (bulkPreview.targetBoxes.length === 0) {
+      setBulkError('Select at least 1 box to mark.');
+      return;
+    }
+
+    setBusy(true);
+    try {
+      const res = await markBoxesBulk(customer.id, {
+        count: bulkPreview.targetBoxes.length,
+        paymentMethod: bulkPaymentMethod,
+        note: bulkNote,
+      });
+
+      if (!res.ok) {
+        setBulkError(res.message);
+        return;
+      }
+
+      setShowBulkForm(false);
+      const boxesList = res.data.boxNumbers;
+      const rangeLabel =
+        boxesList.length === 1
+          ? `Box #${boxesList[0]}`
+          : `Boxes #${boxesList[0]}–#${boxesList[boxesList.length - 1]} (${boxesList.length})`;
+
+      showBanner(
+        `Marked ${rangeLabel} · ${formatNaira(res.data.totalAmount)}${
+          res.data.totalCommission > 0
+            ? ` (incl. ${formatNaira(res.data.totalCommission)} fee)`
+            : ''
+        }`,
+        'success'
+      );
+    } catch (err) {
+      setBulkError(err instanceof Error ? err.message : 'Unable to bulk mark boxes.');
+    } finally {
+      setBusy(false);
+    }
   }
 
   function openPayout(mode: PayoutType) {
@@ -89,6 +216,7 @@ export function DigitalCardModal({
     setPayoutError(null);
     setSelectedPaidTx(null);
     setDuplicateConfirmBox(null);
+    setShowBulkForm(false);
     setShowPayoutForm(true);
   }
 
@@ -128,6 +256,31 @@ export function DigitalCardModal({
     } catch (err) {
       showBanner(
         err instanceof Error ? err.message : 'Unable to mark box right now.',
+        'error'
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleStartNextCycle() {
+    if (!customer || !summary) return;
+    setBusy(true);
+    try {
+      const res = await startNextCycle(customer.id);
+      if (!res.ok) {
+        showBanner(res.message, 'error');
+        return;
+      }
+      setSelectedPaidTx(null);
+      setDuplicateConfirmBox(null);
+      showBanner(
+        `Started Cycle #${res.data.newCycle}! ${formatNaira(res.data.carriedOverBalance)} carried over with no payout.`,
+        'success'
+      );
+    } catch (err) {
+      showBanner(
+        err instanceof Error ? err.message : 'Unable to start next cycle.',
         'error'
       );
     } finally {
@@ -293,10 +446,15 @@ export function DigitalCardModal({
                   <p className="mt-0.5 text-base font-black text-emerald-950">
                     {formatNaira(summary.withdrawableBalance)}
                   </p>
+                  {summary.carriedOverBalance > 0 && (
+                    <p className="text-[9px] font-bold text-emerald-700 leading-tight">
+                      incl. {formatNaira(summary.carriedOverBalance)} prev
+                    </p>
+                  )}
                 </div>
                 <div className="rounded-xl border border-amber-300 bg-amber-50 p-2.5">
                   <p className="text-[10px] font-extrabold uppercase tracking-wide text-amber-900">
-                    Collector Fee
+                    Cycle #{summary.currentCycle} Fee
                   </p>
                   <p className="mt-0.5 text-base font-black text-amber-950">
                     {formatNaira(summary.totalCommissionCollected)}
@@ -311,6 +469,15 @@ export function DigitalCardModal({
                   </p>
                 </div>
               </div>
+
+              {summary.isCycleComplete && !showPayoutForm && !showBulkForm && (
+                <div className="mt-2.5 flex items-start gap-2 rounded-xl border-2 border-amber-400 bg-amber-50 px-3 py-2 text-[11px] font-bold text-amber-950">
+                  <CalendarPlus className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+                  <span>
+                    Cycle #{summary.currentCycle} is full ({summary.totalBoxes}/{summary.totalBoxes}). Start Cycle #{summary.currentCycle + 1} to keep their savings rolling, or tap Payout only when they ask for money.
+                  </span>
+                </div>
+              )}
 
               {/* Always-visible inline status banner inside card */}
               <AnimatePresence>
@@ -354,8 +521,182 @@ export function DigitalCardModal({
               </AnimatePresence>
             </div>
 
-            {/* Body: switches cleanly between Visual Card Grid and Dedicated Payout View */}
-            {showPayoutForm ? (
+            {/* Body: switches cleanly between Visual Card Grid, Bulk Mark View, and Payout View */}
+            {showBulkForm ? (
+              <form
+                onSubmit={(e) => void handleSubmitBulkMark(e)}
+                className="flex-1 overflow-y-auto px-5 py-4 space-y-4"
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowBulkForm(false);
+                    setBulkError(null);
+                  }}
+                  className="inline-flex items-center gap-1.5 text-xs font-extrabold text-slate-700 hover:text-slate-900"
+                >
+                  <ArrowLeft className="h-4 w-4" />
+                  Back to Digital Card
+                </button>
+
+                <div>
+                  <h3 className="text-lg font-black text-slate-900">
+                    Bulk Mark Boxes
+                  </h3>
+                  <p className="text-xs font-semibold text-slate-600 tabular-nums">
+                    {unmarkedBoxes.length} box{unmarkedBoxes.length === 1 ? '' : 'es'} left in Cycle #{summary.currentCycle} · {formatNaira(customer.planAmount)} each
+                  </p>
+                </div>
+
+                {/* Quick Presets */}
+                <div className="flex flex-wrap gap-2">
+                  {bulkPresets.map((preset) => (
+                    <button
+                      key={preset.count}
+                      type="button"
+                      onClick={() => {
+                        setBulkCount(preset.count);
+                        setBulkError(null);
+                      }}
+                      className={cn(
+                        'min-h-10 rounded-xl border-2 px-3 text-xs font-extrabold tabular-nums transition-colors',
+                        bulkCount === preset.count
+                          ? 'border-emerald-700 bg-emerald-700 text-white'
+                          : 'border-slate-300 bg-white text-slate-800 hover:border-slate-400'
+                      )}
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+
+                {/* Stepper + Input */}
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    aria-label="Decrease box count"
+                    disabled={bulkCount <= 1}
+                    onClick={() => setBulkCount((prev) => Math.max(1, prev - 1))}
+                    className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border-2 border-slate-300 bg-white text-slate-900 disabled:opacity-40 active:scale-95"
+                  >
+                    <Minus className="h-5 w-5" />
+                  </button>
+                  <Input
+                    type="number"
+                    min={1}
+                    max={unmarkedBoxes.length}
+                    inputMode="numeric"
+                    value={bulkCount}
+                    onChange={(e) => {
+                      const val = Math.floor(Number(e.target.value) || 0);
+                      setBulkCount(Math.max(0, Math.min(unmarkedBoxes.length, val)));
+                      setBulkError(null);
+                    }}
+                    className="text-center text-lg font-black tabular-nums"
+                  />
+                  <button
+                    type="button"
+                    aria-label="Increase box count"
+                    disabled={bulkCount >= unmarkedBoxes.length}
+                    onClick={() =>
+                      setBulkCount((prev) => Math.min(unmarkedBoxes.length, prev + 1))
+                    }
+                    className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border-2 border-slate-300 bg-white text-slate-900 disabled:opacity-40 active:scale-95"
+                  >
+                    <Plus className="h-5 w-5" />
+                  </button>
+                </div>
+
+                {/* Live Exact Preview */}
+                <div className="rounded-2xl border-2 border-emerald-700 bg-emerald-50 p-4 space-y-2 tabular-nums">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-extrabold uppercase tracking-wide text-emerald-900">
+                      Total to Collect
+                    </span>
+                    <span className="text-2xl font-black text-emerald-950">
+                      {formatNaira(bulkPreview.totalAmount)}
+                    </span>
+                  </div>
+                  <div className="space-y-1 border-t border-emerald-200 pt-2 text-xs font-bold">
+                    <div className="flex justify-between text-emerald-900">
+                      <span>Customer Savings Share</span>
+                      <span>{formatNaira(bulkPreview.totalSavings)}</span>
+                    </div>
+                    <div className="flex justify-between text-amber-800">
+                      <span>Collector Commission Share</span>
+                      <span>{formatNaira(bulkPreview.totalCommission)}</span>
+                    </div>
+                    {bulkPreview.targetBoxes.length > 0 && (
+                      <div className="pt-1 text-[11px] font-semibold text-emerald-800">
+                        Boxes:{' '}
+                        {bulkPreview.targetBoxes.map((b) => `#${b}`).join(', ')}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Payment Method */}
+                <div className="grid grid-cols-2 gap-2">
+                  {(['CASH', 'TRANSFER'] as PaymentMethod[]).map((method) => (
+                    <button
+                      key={method}
+                      type="button"
+                      onClick={() => setBulkPaymentMethod(method)}
+                      className={cn(
+                        'min-h-11 rounded-xl border-2 text-xs font-extrabold transition-colors',
+                        bulkPaymentMethod === method
+                          ? 'border-slate-900 bg-slate-900 text-white'
+                          : 'border-slate-300 bg-white text-slate-700'
+                      )}
+                    >
+                      {method === 'CASH' ? 'Cash (in Bag)' : 'Bank Transfer'}
+                    </button>
+                  ))}
+                </div>
+
+                <label className="block space-y-1">
+                  <span className="text-xs font-extrabold uppercase tracking-wide text-slate-700">
+                    Optional Note
+                  </span>
+                  <Input
+                    value={bulkNote}
+                    onChange={(e) => setBulkNote(e.target.value)}
+                    placeholder="e.g., 1 week upfront payment"
+                    className="min-h-11 text-sm"
+                  />
+                </label>
+
+                {bulkError && (
+                  <div className="flex items-center gap-2 rounded-xl border-2 border-red-300 bg-red-50 p-3 text-xs font-bold text-red-900">
+                    <AlertTriangle className="h-4 w-4 shrink-0 text-red-700" />
+                    <span>{bulkError}</span>
+                  </div>
+                )}
+
+                <div className="flex gap-2 pt-2">
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="lg"
+                    className="flex-1"
+                    onClick={() => setShowBulkForm(false)}
+                  >
+                    Cancel
+                  </Button>
+                  <Button
+                    type="submit"
+                    size="lg"
+                    className="flex-[1.7] tabular-nums"
+                    disabled={busy || bulkPreview.targetBoxes.length === 0}
+                  >
+                    <Layers className="h-4 w-4" />
+                    {busy
+                      ? 'Saving...'
+                      : `Mark ${bulkPreview.targetBoxes.length} · ${formatNaira(bulkPreview.totalAmount)}`}
+                  </Button>
+                </div>
+              </form>
+            ) : showPayoutForm ? (
               <form
                 onSubmit={(e) => void handleSubmitPayout(e)}
                 className="flex-1 overflow-y-auto px-5 py-4 space-y-4"
@@ -556,9 +897,20 @@ export function DigitalCardModal({
                       Next
                     </span>
                   </div>
-                  <span className="text-[10px] font-semibold text-slate-500">
-                    Tap any box
-                  </span>
+                  {unmarkedBoxes.length > 1 ? (
+                    <button
+                      type="button"
+                      onClick={openBulkMark}
+                      className="inline-flex min-h-8 items-center gap-1 rounded-lg border-2 border-emerald-700 bg-emerald-50 px-2.5 py-1 text-[11px] font-extrabold text-emerald-900 hover:bg-emerald-100 active:scale-95"
+                    >
+                      <Layers className="h-3.5 w-3.5" />
+                      Bulk Mark
+                    </button>
+                  ) : (
+                    <span className="text-[10px] font-semibold text-slate-500">
+                      Tap any box
+                    </span>
+                  )}
                 </div>
 
                 {/* Visual Savings Card Grid */}
@@ -673,6 +1025,11 @@ export function DigitalCardModal({
                                   {tx.changes?.length === 1 ? '' : 's'})
                                 </span>
                               )}
+                              {tx.type === 'START_NEW_CYCLE' && (
+                                <span className="text-amber-800">
+                                  Started Cycle #{tx.cycle} (Rollover)
+                                </span>
+                              )}
                               {tx.type === 'MARK_BOX' && (
                                 <span>
                                   Box #{tx.boxNumber} · C{tx.cycle}
@@ -692,12 +1049,14 @@ export function DigitalCardModal({
                                 'font-black',
                                 tx.type === 'PAYOUT'
                                   ? 'text-red-700'
-                                  : tx.type === 'UPDATE_CUSTOMER'
+                                  : tx.type === 'UPDATE_CUSTOMER' || tx.type === 'START_NEW_CYCLE'
                                     ? 'text-slate-500'
                                     : 'text-emerald-800'
                               )}
                             >
-                              {tx.type === 'CREATE_CUSTOMER' || tx.type === 'UPDATE_CUSTOMER'
+                              {tx.type === 'CREATE_CUSTOMER' ||
+                              tx.type === 'UPDATE_CUSTOMER' ||
+                              tx.type === 'START_NEW_CYCLE'
                                 ? formatShortDate(tx.localDate)
                                 : `${tx.type === 'PAYOUT' ? '−' : '+'}${formatNaira(tx.amount)}`}
                             </span>
@@ -711,7 +1070,7 @@ export function DigitalCardModal({
 
             {/* Floating Paid-Box Receipt Bar (always visible right above bottom buttons!) */}
             <AnimatePresence>
-              {selectedPaidTx && !showPayoutForm && (
+              {selectedPaidTx && !showPayoutForm && !showBulkForm && (
                 <motion.div
                   initial={{ opacity: 0, y: 12 }}
                   animate={{ opacity: 1, y: 0 }}
@@ -751,7 +1110,7 @@ export function DigitalCardModal({
             </AnimatePresence>
 
             {/* Bottom Sticky Thumb Action Bar (only on card grid view) */}
-            {!showPayoutForm && (
+            {!showPayoutForm && !showBulkForm && (
               <div className="border-t-2 border-slate-200 bg-white px-4 py-3 pb-safe">
                 <div className="flex gap-2">
                   <Button
@@ -773,11 +1132,12 @@ export function DigitalCardModal({
                     <Button
                       variant="amber"
                       size="lg"
-                      className="flex-[1.6]"
-                      onClick={() => openPayout('FULL_CYCLE')}
+                      className="flex-[1.7]"
+                      disabled={busy}
+                      onClick={() => void handleStartNextCycle()}
                     >
-                      <RotateCcw className="h-4 w-4" />
-                      Reset ({formatNaira(summary.withdrawableBalance)})
+                      <CalendarPlus className="h-5 w-5" />
+                      {busy ? 'Opening...' : `Start Cycle #${summary.currentCycle + 1}`}
                     </Button>
                   ) : (
                     <Button

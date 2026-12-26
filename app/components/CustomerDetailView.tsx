@@ -8,6 +8,7 @@ import {
   ArrowLeft,
   ArrowRight,
   ArrowUpRight,
+  CalendarPlus,
   CheckCircle2,
   Clock,
   Crown,
@@ -172,6 +173,9 @@ export function CustomerDetailView({ customerId }: CustomerDetailViewProps) {
             </p>
             <p className="text-[10px] font-bold text-emerald-700">
               Box {summary.completedBoxesCount}/{summary.totalBoxes} · C{summary.currentCycle}
+              {summary.carriedOverBalance > 0
+                ? ` · +${formatNaira(summary.carriedOverBalance)} prev`
+                : ''}
             </p>
           </Card>
 
@@ -287,6 +291,7 @@ export function CustomerDetailView({ customerId }: CustomerDetailViewProps) {
               {auditEvents.map((tx) => {
                 const isUpdate = tx.type === 'UPDATE_CUSTOMER';
                 const isCreate = tx.type === 'CREATE_CUSTOMER';
+                const isRollover = tx.type === 'START_NEW_CYCLE';
                 const isPayout = tx.type === 'PAYOUT';
                 const isComm = tx.isCommissionBox || tx.commissionAmount > 0;
 
@@ -299,17 +304,21 @@ export function CustomerDetailView({ customerId }: CustomerDetailViewProps) {
                             'mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl',
                             isUpdate
                               ? 'bg-blue-100 text-blue-800'
-                              : isCreate
-                                ? 'bg-slate-200 text-slate-800'
-                                : isPayout
-                                  ? 'bg-red-100 text-red-700'
-                                  : isComm
-                                    ? 'bg-amber-100 text-amber-800'
-                                    : 'bg-emerald-100 text-emerald-800'
+                              : isRollover
+                                ? 'bg-amber-100 text-amber-800'
+                                : isCreate
+                                  ? 'bg-slate-200 text-slate-800'
+                                  : isPayout
+                                    ? 'bg-red-100 text-red-700'
+                                    : isComm
+                                      ? 'bg-amber-100 text-amber-800'
+                                      : 'bg-emerald-100 text-emerald-800'
                           )}
                         >
                           {isUpdate ? (
                             <PencilLine className="h-4 w-4" />
+                          ) : isRollover ? (
+                            <CalendarPlus className="h-4 w-4" />
                           ) : isCreate ? (
                             <UserCheck className="h-4 w-4" />
                           ) : isPayout ? (
@@ -322,11 +331,12 @@ export function CustomerDetailView({ customerId }: CustomerDetailViewProps) {
                         <div className="min-w-0">
                           <p className="text-sm font-black text-slate-900">
                             {isUpdate && 'Customer Details Changed'}
+                            {isRollover && `Started Cycle #${tx.cycle} (Carried Over Savings)`}
                             {isCreate && 'Customer Enrolled'}
                             {tx.type === 'MARK_BOX' &&
                               `Marked Box #${tx.boxNumber} (Cycle #${tx.cycle})`}
                             {isPayout &&
-                              `${tx.payoutType === 'FULL_CYCLE' ? 'Full Cycle Payout' : 'Partial Payout'} (Cycle #${tx.cycle})`}
+                              `${tx.payoutType === 'FULL_CYCLE' ? 'Full Payout' : 'Partial Payout'} (Cycle #${tx.cycle})`}
                           </p>
                           <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-bold text-slate-500 tabular-nums">
                             <span>
@@ -345,7 +355,7 @@ export function CustomerDetailView({ customerId }: CustomerDetailViewProps) {
                         </div>
                       </div>
 
-                      {!isUpdate && !isCreate && (
+                      {!isUpdate && !isCreate && !isRollover && (
                         <div className="text-right tabular-nums shrink-0">
                           <p
                             className={cn(

@@ -38,12 +38,13 @@ export async function POST(request: Request) {
     const duplicateIds: string[] = [];
     const rejected: RejectedEvent[] = [];
 
-    // Sort so CREATE_CUSTOMER runs first, then edits/boxes/payouts in chronological order
+    // Sort so CREATE_CUSTOMER runs first, then updates, rollovers, boxes, and payouts
     const priority: Record<string, number> = {
       CREATE_CUSTOMER: 0,
       UPDATE_CUSTOMER: 1,
-      MARK_BOX: 2,
-      PAYOUT: 3,
+      START_NEW_CYCLE: 2,
+      MARK_BOX: 3,
+      PAYOUT: 4,
     };
     const orderedItems = [...items].sort((a, b) => {
       const pDiff = (priority[a.action] ?? 9) - (priority[b.action] ?? 9);
@@ -167,6 +168,69 @@ export async function POST(request: Request) {
                 active: customer.active,
                 notes: customer.notes,
                 clientUpdatedAt: customer.updatedAt,
+              },
+            }
+          );
+
+          if (txResult.upsertedCount > 0) {
+            ackedIds.push(transactionId);
+          } else {
+            duplicateIds.push(transactionId);
+          }
+          continue;
+        }
+
+        if (payload.type === 'START_NEW_CYCLE') {
+          const { transaction } = payload;
+
+          const existingTx = await TransactionModel.findOne({ transactionId }).lean();
+          if (existingTx) {
+            duplicateIds.push(transactionId);
+            continue;
+          }
+
+          const customer = await CustomerModel.findOne({
+            ownerId,
+            id: transaction.customerId,
+          }).lean();
+
+          if (!customer) {
+            rejected.push({
+              transactionId,
+              code: 'CUSTOMER_NOT_FOUND',
+              reason: 'Customer does not exist on server yet.',
+            });
+            continue;
+          }
+
+          const txResult = await TransactionModel.updateOne(
+            { transactionId },
+            {
+              $setOnInsert: {
+                transactionId,
+                ownerId,
+                customerId: transaction.customerId,
+                type: 'START_NEW_CYCLE',
+                cycle: transaction.cycle,
+                amount: 0,
+                savingsAmount: 0,
+                commissionAmount: 0,
+                note: transaction.note,
+                localDate: transaction.localDate,
+                timestamp: transaction.timestamp,
+                deviceId,
+              },
+            },
+            { upsert: true }
+          );
+
+          await CustomerModel.updateOne(
+            { ownerId, id: transaction.customerId, currentCycle: { $lt: transaction.cycle } },
+            {
+              $set: {
+                currentCycle: transaction.cycle,
+                cycleStartDate: transaction.localDate,
+                clientUpdatedAt: transaction.timestamp,
               },
             }
           );
@@ -306,18 +370,25 @@ export async function POST(request: Request) {
             continue;
           }
 
-          // Recompute authoritative withdrawable balance for that cycle from immutable ledger
-          const cycleTxs = await TransactionModel.find({
+          // Recompute authoritative accumulated withdrawable balance across ALL cycles
+          // (customers can roll over multiple cycles without taking a payout!)
+          const ledgerTxs = await TransactionModel.find({
             ownerId,
             customerId: transaction.customerId,
-            cycle: transaction.cycle,
             type: { $in: ['MARK_BOX', 'PAYOUT'] },
           }).lean();
 
+          const seenBoxes = new Set<string>();
           let savingsSum = 0;
           let payoutSum = 0;
-          for (const t of cycleTxs) {
-            if (t.type === 'MARK_BOX') savingsSum += t.savingsAmount;
+          for (const t of ledgerTxs) {
+            if (t.type === 'MARK_BOX') {
+              const boxKey = `${t.cycle}:${t.boxNumber ?? t.transactionId}`;
+              if (!seenBoxes.has(boxKey)) {
+                seenBoxes.add(boxKey);
+                savingsSum += t.savingsAmount;
+              }
+            }
             if (t.type === 'PAYOUT') payoutSum += t.amount;
           }
           const available = Math.max(0, savingsSum - payoutSum);

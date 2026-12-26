@@ -32,7 +32,7 @@ const TransactionSchema = new Schema<ITransaction>(
     customerId: { type: String, required: true, index: true },
     type: {
       type: String,
-      enum: ['CREATE_CUSTOMER', 'UPDATE_CUSTOMER', 'MARK_BOX', 'PAYOUT'],
+      enum: ['CREATE_CUSTOMER', 'UPDATE_CUSTOMER', 'START_NEW_CYCLE', 'MARK_BOX', 'PAYOUT'],
       required: true,
     },
     cycle: { type: Number, required: true, min: 1 },

@@ -40,7 +40,7 @@ export const transactionSchema = z.object({
   id: z.string().min(1).max(100),
   ownerId: z.string().min(1).max(100),
   customerId: z.string().min(1).max(100),
-  type: z.enum(['CREATE_CUSTOMER', 'UPDATE_CUSTOMER', 'MARK_BOX', 'PAYOUT']),
+  type: z.enum(['CREATE_CUSTOMER', 'UPDATE_CUSTOMER', 'START_NEW_CYCLE', 'MARK_BOX', 'PAYOUT']),
   cycle: z.number().int().min(1),
   amount: z.number().int().min(0).max(500_000_000),
   boxNumber: z.number().int().min(1).max(366).optional(),
@@ -69,6 +69,10 @@ export const syncQueuePayloadSchema = z.discriminatedUnion('type', [
     transaction: transactionSchema,
   }),
   z.object({
+    type: z.literal('START_NEW_CYCLE'),
+    transaction: transactionSchema,
+  }),
+  z.object({
     type: z.literal('MARK_BOX'),
     transaction: transactionSchema,
   }),
@@ -84,7 +88,7 @@ export const syncBatchRequestSchema = z.object({
     .array(
       z.object({
         transactionId: z.string().min(1).max(100),
-        action: z.enum(['CREATE_CUSTOMER', 'UPDATE_CUSTOMER', 'MARK_BOX', 'PAYOUT']),
+        action: z.enum(['CREATE_CUSTOMER', 'UPDATE_CUSTOMER', 'START_NEW_CYCLE', 'MARK_BOX', 'PAYOUT']),
         payload: syncQueuePayloadSchema,
         createdAt: z.string().min(1),
       })

@@ -128,10 +128,11 @@ export interface CustomerCycleSummary {
   totalBoxes: number;
   completedBoxesCount: number;
   totalCollected: number;
-  totalSavingsCollected: number;
-  totalCommissionCollected: number;
-  totalPaidOut: number;
-  withdrawableBalance: number;
+  totalSavingsCollected: number; // Current cycle savings only
+  totalCommissionCollected: number; // Current cycle commission only
+  totalPaidOut: number; // Current cycle payouts only
+  carriedOverBalance: number; // Net savings carried forward from previous unpaid cycles
+  withdrawableBalance: number; // TOTAL withdrawable savings across ALL cycles minus ALL payouts
   expectedCyclePool: number;
   expectedCommission: number;
   expectedCustomerTotal: number;
@@ -141,11 +142,14 @@ export interface CustomerCycleSummary {
   unsyncedCount: number;
   completedCyclesCount: number;
   lifetimeCollected: number;
+  lifetimeSavings: number;
+  lifetimeCommission: number;
   lifetimePaidOut: number;
 }
 
 /**
  * Pure, deterministic derivation of a customer's savings card state from append-only transactions.
+ * Withdrawable balance accumulates across all unpaid cycles (a completed cycle does NOT force payout).
  */
 export function computeCustomerCycleSummary(
   customer: Customer,
@@ -154,16 +158,31 @@ export function computeCustomerCycleSummary(
 ): CustomerCycleSummary {
   const sorted = [...customerTransactions].sort((a, b) => a.timestamp.localeCompare(b.timestamp));
 
-  // Derive authoritative cycle number from completed-cycle payout events
+  // Derive authoritative cycle number from START_NEW_CYCLE and PAYOUT(startsNewCycle) events
   let derivedCycle = 1;
   let lifetimeCollected = 0;
+  let lifetimeSavings = 0;
+  let lifetimeCommission = 0;
   let lifetimePaidOut = 0;
   let unsyncedCount = 0;
 
+  // Deduplicate MARK_BOX by (cycle, boxNumber) so retries can never double-count locally
+  const globalSeenBoxes = new Set<string>();
+
   for (const tx of sorted) {
     if (!tx.synced) unsyncedCount += 1;
-    if (tx.type === 'MARK_BOX') {
-      lifetimeCollected += tx.amount;
+    if (tx.type === 'START_NEW_CYCLE') {
+      if (tx.cycle > derivedCycle) {
+        derivedCycle = tx.cycle;
+      }
+    } else if (tx.type === 'MARK_BOX') {
+      const boxKey = `${tx.cycle}:${tx.boxNumber ?? tx.id}`;
+      if (!globalSeenBoxes.has(boxKey)) {
+        globalSeenBoxes.add(boxKey);
+        lifetimeCollected += tx.amount;
+        lifetimeSavings += tx.savingsAmount;
+        lifetimeCommission += tx.commissionAmount;
+      }
     } else if (tx.type === 'PAYOUT') {
       lifetimePaidOut += tx.amount;
       if (tx.startsNewCycle && tx.cycle >= derivedCycle) {
@@ -217,7 +236,10 @@ export function computeCustomerCycleSummary(
   const expectedCyclePool = customer.totalBoxes * customer.planAmount;
   const expectedCommission = calculatePlannedCycleCommission(customer);
   const expectedCustomerTotal = Math.max(0, expectedCyclePool - expectedCommission);
-  const withdrawableBalance = Math.max(0, totalSavingsCollected - totalPaidOut);
+
+  // Accumulated withdrawable balance across ALL cycles (supports rolling over multiple unpaid months!)
+  const withdrawableBalance = Math.max(0, lifetimeSavings - lifetimePaidOut);
+  const carriedOverBalance = Math.max(0, withdrawableBalance - totalSavingsCollected);
 
   return {
     customerId: customer.id,
@@ -233,6 +255,7 @@ export function computeCustomerCycleSummary(
     totalSavingsCollected,
     totalCommissionCollected,
     totalPaidOut,
+    carriedOverBalance,
     withdrawableBalance,
     expectedCyclePool,
     expectedCommission,
@@ -243,6 +266,8 @@ export function computeCustomerCycleSummary(
     unsyncedCount,
     completedCyclesCount: Math.max(0, derivedCycle - 1),
     lifetimeCollected,
+    lifetimeSavings,
+    lifetimeCommission,
     lifetimePaidOut,
   };
 }
@@ -250,6 +275,7 @@ export function computeCustomerCycleSummary(
 export interface DailyReconciliationSummary {
   date: string;
   totalCashCollected: number;
+  transferCollected: number;
   customerSavingsCollected: number;
   collectorCommissionCollected: number;
   cashPaidOut: number;
@@ -272,6 +298,7 @@ export function computeDailyReconciliation(
     .sort((a, b) => b.timestamp.localeCompare(a.timestamp));
 
   let totalCashCollected = 0;
+  let transferCollected = 0;
   let customerSavingsCollected = 0;
   let collectorCommissionCollected = 0;
   let cashPaidOut = 0;
@@ -288,7 +315,11 @@ export function computeDailyReconciliation(
 
   for (const tx of dayTxs) {
     if (tx.type === 'MARK_BOX') {
-      totalCashCollected += tx.amount;
+      if (tx.paymentMethod === 'TRANSFER') {
+        transferCollected += tx.amount;
+      } else {
+        totalCashCollected += tx.amount;
+      }
       customerSavingsCollected += tx.savingsAmount;
       collectorCommissionCollected += tx.commissionAmount;
       boxesMarkedCount += 1;
@@ -312,6 +343,7 @@ export function computeDailyReconciliation(
   return {
     date: targetDate,
     totalCashCollected,
+    transferCollected,
     customerSavingsCollected,
     collectorCommissionCollected,
     cashPaidOut,

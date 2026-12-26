@@ -3,7 +3,12 @@ import Dexie, { type EntityTable } from 'dexie';
 export type PlanFrequency = 'DAILY' | 'WEEKLY' | 'MONTHLY';
 export type CommissionMode = 'BOX' | 'FIXED';
 export type CommissionBoxPosition = 'FIRST' | 'LAST' | 'CUSTOM';
-export type LedgerEventType = 'CREATE_CUSTOMER' | 'UPDATE_CUSTOMER' | 'MARK_BOX' | 'PAYOUT';
+export type LedgerEventType =
+  | 'CREATE_CUSTOMER'
+  | 'UPDATE_CUSTOMER'
+  | 'START_NEW_CYCLE'
+  | 'MARK_BOX'
+  | 'PAYOUT';
 export type PayoutType = 'FULL_CYCLE' | 'PARTIAL';
 export type PaymentMethod = 'CASH' | 'TRANSFER';
 export type SyncStatus = 'PENDING' | 'SYNCING' | 'FAILED';
@@ -62,6 +67,7 @@ export interface LocalTransaction {
 export type SyncQueuePayload =
   | { type: 'CREATE_CUSTOMER'; customer: Customer; transaction: LocalTransaction }
   | { type: 'UPDATE_CUSTOMER'; customer: Customer; transaction: LocalTransaction }
+  | { type: 'START_NEW_CYCLE'; transaction: LocalTransaction }
   | { type: 'MARK_BOX'; transaction: LocalTransaction }
   | { type: 'PAYOUT'; transaction: LocalTransaction };
 
