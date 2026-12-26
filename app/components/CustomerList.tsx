@@ -1,8 +1,8 @@
 'use client';
 
 import { useMemo, useState } from 'react';
-import { motion, AnimatePresence } from 'motion/react';
 import Link from 'next/link';
+import { motion, AnimatePresence } from 'motion/react';
 import {
   AlertTriangle,
   Check,
@@ -17,7 +17,7 @@ import {
   UserPlus,
   X,
 } from 'lucide-react';
-import type { Customer, PlanFrequency } from '@/app/lib/db';
+import type { Customer, PlanFrequency, SavingsCard } from '@/app/lib/db';
 import { formatNaira, getInitials } from '@/app/lib/format';
 import { PLAN_DEFAULTS } from '@/app/lib/ledger';
 import { cn } from '@/app/lib/utils';
@@ -30,21 +30,30 @@ import { Input } from './ui/input';
 type StatusFilter = 'ALL' | 'UNPAID' | 'PAID' | 'COMPLETE';
 type FreqFilter = 'ALL' | PlanFrequency;
 
+interface HandEntry {
+  card: SavingsCard;
+  customer: Customer;
+  totalHandsForCustomer: number;
+}
+
 interface CustomerListProps {
-  onSelectCustomer: (customerId: string) => void;
+  onSelectCard: (cardId: string) => void;
   onAddCustomer: () => void;
   onNotify: (msg: string, tone?: 'success' | 'warning' | 'error') => void;
 }
 
 export function CustomerList({
-  onSelectCustomer,
+  onSelectCard,
   onAddCustomer,
   onNotify,
 }: CustomerListProps) {
   const { mode, ledger } = useApp();
   const {
     customers,
-    summariesByCustomerId,
+    customersById,
+    cards,
+    cardsByCustomerId,
+    summariesByCardId,
     markBox,
     getDailyReconciliation,
     seedDemoCustomers,
@@ -54,7 +63,7 @@ export function CustomerList({
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('ALL');
   const [freqFilter, setFreqFilter] = useState<FreqFilter>('ALL');
   const [duplicatePrompt, setDuplicatePrompt] = useState<{
-    customer: Customer;
+    entry: HandEntry;
     boxNumber: number;
     message: string;
   } | null>(null);
@@ -66,52 +75,67 @@ export function CustomerList({
     [getDailyReconciliation, ledger.today]
   );
 
-  const activeCustomers = useMemo(
-    () => customers.filter((c) => c.active !== false),
-    [customers]
-  );
+  // Walking list renders 1 fast row per active hand so a customer with multiple hands
+  // (e.g., Daily ₦2k + Weekly ₦10k) can be marked independently in one tap!
+  const activeHands = useMemo<HandEntry[]>(() => {
+    const list: HandEntry[] = [];
+    for (const card of cards) {
+      if (card.active === false) continue;
+      const customer = customersById.get(card.customerId);
+      if (!customer || customer.active === false) continue;
+      const totalHandsForCustomer =
+        cardsByCustomerId.get(customer.id)?.filter((c) => c.active !== false).length ?? 1;
+      list.push({ card, customer, totalHandsForCustomer });
+    }
+    return list.sort((a, b) => {
+      const nameDiff = a.customer.name.localeCompare(b.customer.name);
+      if (nameDiff !== 0) return nameDiff;
+      return a.card.label.localeCompare(b.card.label);
+    });
+  }, [cards, customersById, cardsByCustomerId]);
 
   const counts = useMemo(() => {
     let unpaid = 0;
     let paid = 0;
     let complete = 0;
-    for (const c of activeCustomers) {
-      const s = summariesByCustomerId.get(c.id);
+    for (const { card } of activeHands) {
+      const s = summariesByCardId.get(card.id);
       if (!s) continue;
       if (s.isCycleComplete) complete += 1;
       if (s.isPaidToday) paid += 1;
       else unpaid += 1;
     }
-    return { all: activeCustomers.length, unpaid, paid, complete };
-  }, [activeCustomers, summariesByCustomerId]);
+    return { all: activeHands.length, unpaid, paid, complete };
+  }, [activeHands, summariesByCardId]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return activeCustomers.filter((c) => {
-      const s = summariesByCustomerId.get(c.id);
-      if (freqFilter !== 'ALL' && c.planFrequency !== freqFilter) return false;
+    return activeHands.filter(({ card, customer }) => {
+      const s = summariesByCardId.get(card.id);
+      if (freqFilter !== 'ALL' && card.planFrequency !== freqFilter) return false;
       if (statusFilter === 'PAID' && !s?.isPaidToday) return false;
       if (statusFilter === 'UNPAID' && s?.isPaidToday) return false;
       if (statusFilter === 'COMPLETE' && !s?.isCycleComplete) return false;
       if (!q) return true;
       return (
-        c.name.toLowerCase().includes(q) ||
-        c.phone.toLowerCase().includes(q) ||
-        c.address.toLowerCase().includes(q)
+        customer.name.toLowerCase().includes(q) ||
+        customer.phone.toLowerCase().includes(q) ||
+        customer.address.toLowerCase().includes(q) ||
+        card.label.toLowerCase().includes(q)
       );
     });
-  }, [activeCustomers, summariesByCustomerId, query, statusFilter, freqFilter]);
+  }, [activeHands, summariesByCardId, query, statusFilter, freqFilter]);
 
-  async function handleQuickMark(customer: Customer, confirmDuplicateToday = false) {
-    setBusyId(customer.id);
-    const res = await markBox(customer.id, { confirmDuplicateToday });
+  async function handleQuickMark(entry: HandEntry, confirmDuplicateToday = false) {
+    setBusyId(entry.card.id);
+    const res = await markBox(entry.card.id, { confirmDuplicateToday });
     setBusyId(null);
 
     if (res.ok) {
       setDuplicatePrompt(null);
       const isFee = res.data.isCommissionBox;
       onNotify(
-        `Marked Box #${res.data.boxNumber} (${formatNaira(res.data.amount)})${isFee ? ' · Commission' : ''} for ${customer.name}`,
+        `Marked Box #${res.data.boxNumber} (${formatNaira(res.data.amount)})${isFee ? ' · Commission' : ''} for ${entry.customer.name}${entry.totalHandsForCustomer > 1 ? ` · ${entry.card.label}` : ''}`,
         'success'
       );
       return;
@@ -119,7 +143,7 @@ export function CustomerList({
 
     if (res.code === 'ALREADY_MARKED_TODAY') {
       setDuplicatePrompt({
-        customer,
+        entry,
         boxNumber: Number(res.meta?.boxNumber ?? 1),
         message: res.message,
       });
@@ -163,9 +187,9 @@ export function CustomerList({
         <Input
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          placeholder="Search name, phone, or shop..."
+          placeholder="Search name, hand, phone, or shop..."
           className="pl-11 pr-10"
-          aria-label="Search customers"
+          aria-label="Search customers and hands"
         />
         {query && (
           <button
@@ -183,7 +207,7 @@ export function CustomerList({
       <div className="flex gap-2 overflow-x-auto pb-1 no-scrollbar">
         {(
           [
-            { id: 'ALL', label: `All (${counts.all})` },
+            { id: 'ALL', label: `All Hands (${counts.all})` },
             { id: 'UNPAID', label: `Unpaid Today (${counts.unpaid})` },
             { id: 'PAID', label: `Paid (${counts.paid})` },
             { id: 'COMPLETE', label: `Full Card (${counts.complete})` },
@@ -208,7 +232,7 @@ export function CustomerList({
         })}
       </div>
 
-      {/* Frequency Filter Chips + Subtle Manage Gateway */}
+      {/* Frequency Filter Chips + Manage Gateway */}
       <div className="flex items-center justify-between gap-2">
         <div className="flex gap-2 overflow-x-auto pb-1">
           {(['ALL', 'DAILY', 'WEEKLY', 'MONTHLY'] as FreqFilter[]).map((f) => {
@@ -234,14 +258,14 @@ export function CustomerList({
         <Link
           href="/customers"
           className="inline-flex min-h-9 shrink-0 items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-extrabold text-slate-800 hover:bg-slate-50"
-          title="Manage customer details, archived accounts & audit trail"
+          title="Manage customers, add extra hands & view audit trail"
         >
           <Settings2 className="h-3.5 w-3.5" />
           <span>Manage</span>
         </Link>
       </div>
 
-      {/* Customer Cards List */}
+      {/* Hands List */}
       {customers.length === 0 ? (
         <Card className="p-6 text-center space-y-4">
           <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-emerald-100 text-emerald-800">
@@ -268,7 +292,10 @@ export function CustomerList({
                   setSeeding(true);
                   await seedDemoCustomers();
                   setSeeding(false);
-                  onNotify('Loaded 4 sample market customers into IndexedDB.', 'success');
+                  onNotify(
+                    'Loaded sample customers (including Mama Ngozi with 2 hands!).',
+                    'success'
+                  );
                 }}
               >
                 <Sparkles className="h-4 w-4 text-amber-600" />
@@ -280,7 +307,7 @@ export function CustomerList({
       ) : filtered.length === 0 ? (
         <Card className="p-6 text-center">
           <p className="text-sm font-bold text-slate-700">
-            No customers match your filter.
+            No savings hands match your filter.
           </p>
           <Button
             variant="ghost"
@@ -297,8 +324,9 @@ export function CustomerList({
         </Card>
       ) : (
         <div className="space-y-3">
-          {filtered.map((customer) => {
-            const summary = summariesByCustomerId.get(customer.id);
+          {filtered.map((entry) => {
+            const { card, customer, totalHandsForCustomer } = entry;
+            const summary = summariesByCardId.get(card.id);
             if (!summary) return null;
 
             const pct = Math.min(
@@ -307,12 +335,12 @@ export function CustomerList({
             );
             const nextIsCommission =
               summary.nextBoxNumber !== null &&
-              customer.commissionMode === 'BOX' &&
-              customer.commissionBoxNumbers.includes(summary.nextBoxNumber);
+              card.commissionMode === 'BOX' &&
+              card.commissionBoxNumbers.includes(summary.nextBoxNumber);
 
             return (
               <Card
-                key={customer.id}
+                key={card.id}
                 className={cn(
                   'overflow-hidden transition-all',
                   summary.isCycleComplete
@@ -325,10 +353,9 @@ export function CustomerList({
                 <div className="p-3.5">
                   <button
                     type="button"
-                    onClick={() => onSelectCustomer(customer.id)}
+                    onClick={() => onSelectCard(card.id)}
                     className="flex w-full items-start gap-3 text-left"
                   >
-                    {/* Avatar */}
                     <div
                       className={cn(
                         'flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl text-sm font-black',
@@ -346,15 +373,19 @@ export function CustomerList({
                       )}
                     </div>
 
-                    {/* Customer Details */}
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <h3 className="truncate text-base font-extrabold text-slate-900">
                           {customer.name}
                         </h3>
                         <Badge variant={summary.isCycleComplete ? 'amber' : 'slate'}>
-                          {PLAN_DEFAULTS[customer.planFrequency].shortLabel}
+                          {PLAN_DEFAULTS[card.planFrequency].shortLabel}
                         </Badge>
+                        {totalHandsForCustomer > 1 && (
+                          <Badge variant="emerald" className="text-[10px] px-2 py-0">
+                            {card.label}
+                          </Badge>
+                        )}
                         {summary.unsyncedCount > 0 && (
                           <Badge variant="amber" className="text-[10px] px-1.5 py-0">
                             <Clock className="h-3 w-3" />
@@ -364,6 +395,9 @@ export function CustomerList({
                       </div>
 
                       <div className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs font-semibold text-slate-600">
+                        {totalHandsForCustomer === 1 && card.label !== `${PLAN_DEFAULTS[card.planFrequency].label} Hand` && (
+                          <span className="font-bold text-emerald-800">{card.label}</span>
+                        )}
                         <span className="inline-flex items-center gap-1 tabular-nums">
                           <Phone className="h-3 w-3" />
                           {customer.phone}
@@ -376,7 +410,6 @@ export function CustomerList({
                         )}
                       </div>
 
-                      {/* Progress Bar */}
                       <div className="mt-2.5 space-y-1">
                         <div className="flex items-center justify-between text-xs font-bold tabular-nums">
                           <span className="text-slate-700">
@@ -400,13 +433,12 @@ export function CustomerList({
                     </div>
                   </button>
 
-                  {/* Quick One-Handed Actions */}
                   <div className="mt-3 flex items-center gap-2 border-t border-slate-100 pt-3">
                     <Button
                       variant="secondary"
                       size="sm"
                       className="min-h-11 flex-1"
-                      onClick={() => onSelectCustomer(customer.id)}
+                      onClick={() => onSelectCard(card.id)}
                     >
                       Open Card
                     </Button>
@@ -416,7 +448,7 @@ export function CustomerList({
                         variant="amber"
                         size="sm"
                         className="min-h-11 flex-[1.4] font-extrabold"
-                        onClick={() => onSelectCustomer(customer.id)}
+                        onClick={() => onSelectCard(card.id)}
                       >
                         Full · Start Cycle #{summary.currentCycle + 1}
                       </Button>
@@ -424,9 +456,9 @@ export function CustomerList({
                       <Button
                         variant={summary.isPaidToday ? 'subtle' : nextIsCommission ? 'amber' : 'default'}
                         size="sm"
-                        disabled={busyId === customer.id}
+                        disabled={busyId === card.id}
                         className="min-h-11 flex-[1.4] font-extrabold tabular-nums"
-                        onClick={() => void handleQuickMark(customer)}
+                        onClick={() => void handleQuickMark(entry)}
                       >
                         {summary.isPaidToday ? (
                           <CheckCircle2 className="h-4 w-4" />
@@ -435,7 +467,7 @@ export function CustomerList({
                         )}
                         {summary.isPaidToday
                           ? `Paid · Mark #${summary.nextBoxNumber}`
-                          : `Mark #${summary.nextBoxNumber} · ${formatNaira(customer.planAmount)}`}
+                          : `Mark #${summary.nextBoxNumber} · ${formatNaira(card.planAmount)}`}
                       </Button>
                     )}
                   </div>
@@ -446,7 +478,7 @@ export function CustomerList({
         </div>
       )}
 
-      {/* Floating Add Customer Button (thumb reachable) */}
+      {/* Floating Add Customer Button */}
       <button
         type="button"
         onClick={onAddCustomer}
@@ -500,7 +532,7 @@ export function CustomerList({
                   variant="amber"
                   className="flex-[1.4]"
                   onClick={() =>
-                    void handleQuickMark(duplicatePrompt.customer, true)
+                    void handleQuickMark(duplicatePrompt.entry, true)
                   }
                 >
                   Yes, Mark Box #{duplicatePrompt.boxNumber}

@@ -23,7 +23,7 @@ interface ToastState {
 export default function HomePage() {
   const { mode, ledger } = useApp();
   const [activeTab, setActiveTab] = useState<AppTab>('customers');
-  const [selectedCustomerId, setSelectedCustomerId] = useState<string | null>(null);
+  const [selectedCardId, setSelectedCardId] = useState<string | null>(null);
   const [showAddCustomer, setShowAddCustomer] = useState(false);
   const [toast, setToast] = useState<ToastState | null>(null);
 
@@ -74,7 +74,7 @@ export default function HomePage() {
               transition={{ duration: 0.16 }}
             >
               <CustomerList
-                onSelectCustomer={(id) => setSelectedCustomerId(id)}
+                onSelectCard={(id) => setSelectedCardId(id)}
                 onAddCustomer={() => setShowAddCustomer(true)}
                 onNotify={notify}
               />
@@ -120,8 +120,8 @@ export default function HomePage() {
       />
 
       <DigitalCardModal
-        customerId={selectedCustomerId}
-        onClose={() => setSelectedCustomerId(null)}
+        cardId={selectedCardId}
+        onClose={() => setSelectedCardId(null)}
         onNotify={notify}
       />
 

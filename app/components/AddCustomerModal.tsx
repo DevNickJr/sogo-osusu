@@ -37,6 +37,7 @@ export function AddCustomerModal({
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
   const [address, setAddress] = useState('');
+  const [handLabel, setHandLabel] = useState('');
   const [planFrequency, setPlanFrequency] = useState<PlanFrequency>('DAILY');
   const [planAmountStr, setPlanAmountStr] = useState('2000');
   const [totalBoxesStr, setTotalBoxesStr] = useState('31');
@@ -102,6 +103,7 @@ export function AddCustomerModal({
     setName('');
     setPhone('');
     setAddress('');
+    setHandLabel('');
     setPlanFrequency('DAILY');
     setPlanAmountStr('2000');
     setTotalBoxesStr('31');
@@ -123,6 +125,7 @@ export function AddCustomerModal({
       name,
       phone,
       address,
+      label: handLabel.trim() || undefined,
       planFrequency,
       planAmount,
       totalBoxes,
@@ -131,7 +134,7 @@ export function AddCustomerModal({
       commissionBoxCount,
       customCommissionBoxes: parsedCustomBoxes,
       fixedCommissionAmount: fixedFee,
-      notes,
+      customerNotes: notes,
     });
 
     setSaving(false);
@@ -141,7 +144,7 @@ export function AddCustomerModal({
       return;
     }
 
-    onCreated(res.data.name);
+    onCreated(res.data.customer.name);
     resetForm();
     onClose();
   }
@@ -226,6 +229,18 @@ export function AddCustomerModal({
                   />
                 </label>
               </div>
+
+              {/* Hand Label + Plan Frequency */}
+              <label className="block space-y-1">
+                <span className="text-xs font-extrabold uppercase tracking-wide text-slate-700">
+                  First Hand Label (Optional)
+                </span>
+                <Input
+                  value={handLabel}
+                  onChange={(e) => setHandLabel(e.target.value)}
+                  placeholder="e.g., Daily Shop Hand, School Fees"
+                />
+              </label>
 
               {/* Plan Frequency */}
               <div className="space-y-1.5">

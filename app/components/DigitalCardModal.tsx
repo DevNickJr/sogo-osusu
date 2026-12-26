@@ -32,18 +32,26 @@ import { Button } from './ui/button';
 import { Input } from './ui/input';
 
 interface DigitalCardModalProps {
-  customerId: string | null;
+  cardId: string | null;
   onClose: () => void;
   onNotify: (msg: string, tone?: 'success' | 'warning' | 'error') => void;
 }
 
 export function DigitalCardModal({
-  customerId,
+  cardId,
   onClose,
   onNotify,
 }: DigitalCardModalProps) {
   const { ledger } = useApp();
-  const { customersById, summariesByCustomerId, markBox, markBoxesBulk, recordPayout, startNextCycle } = ledger;
+  const {
+    customersById,
+    cardsById,
+    summariesByCardId,
+    markBox,
+    markBoxesBulk,
+    recordPayout,
+    startNextCycle,
+  } = ledger;
 
   const [selectedPaidTx, setSelectedPaidTx] = useState<LocalTransaction | null>(null);
   const [duplicateConfirmBox, setDuplicateConfirmBox] = useState<number | null>(null);
@@ -64,33 +72,34 @@ export function DigitalCardModal({
   } | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const customer = customerId ? customersById.get(customerId) ?? null : null;
-  const summary = customerId ? summariesByCustomerId.get(customerId) ?? null : null;
+  const card = cardId ? cardsById.get(cardId) ?? null : null;
+  const customer = card ? customersById.get(card.customerId) ?? null : null;
+  const summary = cardId ? summariesByCardId.get(cardId) ?? null : null;
 
   const boxes = useMemo(() => {
-    if (!customer) return [];
-    return Array.from({ length: customer.totalBoxes }, (_, i) => i + 1);
-  }, [customer]);
+    if (!card) return [];
+    return Array.from({ length: card.totalBoxes }, (_, i) => i + 1);
+  }, [card]);
 
   const unmarkedBoxes = useMemo(() => {
-    if (!customer || !summary) return [];
+    if (!card || !summary) return [];
     return boxes.filter((b) => !summary.markedBoxesMap.has(b));
-  }, [boxes, customer, summary]);
+  }, [boxes, card, summary]);
 
   const bulkPresets = useMemo(() => {
-    if (!customer) return [];
+    if (!card) return [];
     const max = unmarkedBoxes.length;
     if (max <= 0) return [];
 
     const candidates =
-      customer.planFrequency === 'DAILY'
+      card.planFrequency === 'DAILY'
         ? [
             { count: 3, label: '3 days' },
             { count: 5, label: '5 days' },
             { count: 7, label: '1 week (7)' },
             { count: 14, label: '2 wks (14)' },
           ]
-        : customer.planFrequency === 'WEEKLY'
+        : card.planFrequency === 'WEEKLY'
           ? [
               { count: 2, label: '2 weeks' },
               { count: 3, label: '3 weeks' },
@@ -104,10 +113,10 @@ export function DigitalCardModal({
     const list = candidates.filter((p) => p.count < max);
     list.push({ count: max, label: `Rest (${max})` });
     return list;
-  }, [customer, unmarkedBoxes.length]);
+  }, [card, unmarkedBoxes.length]);
 
   const bulkPreview = useMemo(() => {
-    if (!customer || !summary) {
+    if (!card || !summary) {
       return { targetBoxes: [] as number[], totalAmount: 0, totalSavings: 0, totalCommission: 0 };
     }
     const clamped = Math.max(0, Math.min(bulkCount, unmarkedBoxes.length));
@@ -116,18 +125,18 @@ export function DigitalCardModal({
     let totalSavings = 0;
     let totalCommission = 0;
     for (const boxNum of targetBoxes) {
-      const split = splitBoxContribution(customer, boxNum, runningComm);
+      const split = splitBoxContribution(card, boxNum, runningComm);
       runningComm += split.commissionAmount;
       totalSavings += split.savingsAmount;
       totalCommission += split.commissionAmount;
     }
     return {
       targetBoxes,
-      totalAmount: targetBoxes.length * customer.planAmount,
+      totalAmount: targetBoxes.length * card.planAmount,
       totalSavings,
       totalCommission,
     };
-  }, [customer, summary, bulkCount, unmarkedBoxes]);
+  }, [card, summary, bulkCount, unmarkedBoxes]);
 
   function showBanner(message: string, tone: 'success' | 'warning' | 'error' = 'success') {
     setInlineBanner({ message, tone });
@@ -146,9 +155,9 @@ export function DigitalCardModal({
   }
 
   function openBulkMark() {
-    if (!customer || unmarkedBoxes.length === 0) return;
+    if (!card || unmarkedBoxes.length === 0) return;
     const defaultCount =
-      customer.planFrequency === 'DAILY' ? 7 : customer.planFrequency === 'WEEKLY' ? 2 : 2;
+      card.planFrequency === 'DAILY' ? 7 : card.planFrequency === 'WEEKLY' ? 2 : 2;
     setBulkCount(Math.min(defaultCount, unmarkedBoxes.length));
     setBulkPaymentMethod('CASH');
     setBulkNote('');
@@ -161,7 +170,7 @@ export function DigitalCardModal({
 
   async function handleSubmitBulkMark(e: FormEvent) {
     e.preventDefault();
-    if (!customer || !summary) return;
+    if (!card || !summary) return;
     setBulkError(null);
 
     if (bulkPreview.targetBoxes.length === 0) {
@@ -171,7 +180,7 @@ export function DigitalCardModal({
 
     setBusy(true);
     try {
-      const res = await markBoxesBulk(customer.id, {
+      const res = await markBoxesBulk(card.id, {
         count: bulkPreview.targetBoxes.length,
         paymentMethod: bulkPaymentMethod,
         note: bulkNote,
@@ -221,7 +230,7 @@ export function DigitalCardModal({
   }
 
   async function handleBoxTap(boxNumber: number, confirmDuplicateToday = false) {
-    if (!customer || !summary) return;
+    if (!card || !summary) return;
 
     const existing = summary.markedBoxesMap.get(boxNumber);
     if (existing) {
@@ -232,7 +241,7 @@ export function DigitalCardModal({
 
     setBusy(true);
     try {
-      const res = await markBox(customer.id, {
+      const res = await markBox(card.id, {
         boxNumber,
         confirmDuplicateToday,
       });
@@ -264,10 +273,10 @@ export function DigitalCardModal({
   }
 
   async function handleStartNextCycle() {
-    if (!customer || !summary) return;
+    if (!card || !summary) return;
     setBusy(true);
     try {
-      const res = await startNextCycle(customer.id);
+      const res = await startNextCycle(card.id);
       if (!res.ok) {
         showBanner(res.message, 'error');
         return;
@@ -290,7 +299,7 @@ export function DigitalCardModal({
 
   async function handleSubmitPayout(e: FormEvent) {
     e.preventDefault();
-    if (!customer || !summary) return;
+    if (!card || !summary) return;
     setPayoutError(null);
 
     const isFull = payoutType === 'FULL_CYCLE';
@@ -319,7 +328,7 @@ export function DigitalCardModal({
 
     setBusy(true);
     try {
-      const res = await recordPayout(customer.id, {
+      const res = await recordPayout(card.id, {
         amount,
         payoutType,
         startsNewCycle: shouldResetCycle,
@@ -350,20 +359,20 @@ export function DigitalCardModal({
   }
 
   const gridColsClass =
-    customer && customer.totalBoxes <= 5
+    card && card.totalBoxes <= 5
       ? 'grid-cols-2 sm:grid-cols-3 gap-3'
-      : customer && customer.totalBoxes <= 12
+      : card && card.totalBoxes <= 12
         ? 'grid-cols-4 gap-2.5'
         : 'grid-cols-5 sm:grid-cols-6 gap-2';
 
   const nextBoxIsCommission =
-    Boolean(customer && summary?.nextBoxNumber) &&
-    customer!.commissionMode === 'BOX' &&
-    customer!.commissionBoxNumbers.includes(summary!.nextBoxNumber!);
+    Boolean(card && summary?.nextBoxNumber) &&
+    card!.commissionMode === 'BOX' &&
+    card!.commissionBoxNumbers.includes(summary!.nextBoxNumber!);
 
   return (
     <AnimatePresence>
-      {customer && summary && (
+      {card && customer && summary && (
         <motion.div
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
@@ -387,8 +396,9 @@ export function DigitalCardModal({
                     <h2 className="truncate text-xl font-black text-slate-900">
                       {customer.name}
                     </h2>
+                    <Badge variant="slate">{card.label}</Badge>
                     <Badge variant="emerald">Cycle #{summary.currentCycle}</Badge>
-                    {!customer.active && <Badge variant="red">Paused</Badge>}
+                    {(!customer.active || !card.active) && <Badge variant="red">Paused</Badge>}
                   </div>
                   <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs font-bold text-slate-600">
                     <a
@@ -406,13 +416,13 @@ export function DigitalCardModal({
                     )}
                   </div>
                   <p className="mt-1 text-xs font-semibold text-slate-500 tabular-nums">
-                    {PLAN_DEFAULTS[customer.planFrequency].label} ·{' '}
-                    {formatNaira(customer.planAmount)} / box · {customer.totalBoxes} boxes
-                    {customer.commissionMode === 'BOX'
-                      ? customer.commissionBoxNumbers.length > 0
-                        ? ` · Fee: ${customer.commissionBoxNumbers.map((b) => `#${b}`).join(', ')}`
+                    {PLAN_DEFAULTS[card.planFrequency].label} ·{' '}
+                    {formatNaira(card.planAmount)} / box · {card.totalBoxes} boxes
+                    {card.commissionMode === 'BOX'
+                      ? card.commissionBoxNumbers.length > 0
+                        ? ` · Fee: ${card.commissionBoxNumbers.map((b) => `#${b}`).join(', ')}`
                         : ' · No fee'
-                      : ` · Fee: ${formatNaira(customer.commissionAmount)}`}
+                      : ` · Fee: ${formatNaira(card.commissionAmount)}`}
                   </p>
                 </div>
 
@@ -544,7 +554,7 @@ export function DigitalCardModal({
                     Bulk Mark Boxes
                   </h3>
                   <p className="text-xs font-semibold text-slate-600 tabular-nums">
-                    {unmarkedBoxes.length} box{unmarkedBoxes.length === 1 ? '' : 'es'} left in Cycle #{summary.currentCycle} · {formatNaira(customer.planAmount)} each
+                    {unmarkedBoxes.length} box{unmarkedBoxes.length === 1 ? '' : 'es'} left in Cycle #{summary.currentCycle} · {formatNaira(card.planAmount)} each
                   </p>
                 </div>
 
@@ -919,8 +929,8 @@ export function DigitalCardModal({
                     const tx = summary.markedBoxesMap.get(boxNum);
                     const isPaid = Boolean(tx);
                     const isPlannedComm =
-                      customer.commissionMode === 'BOX' &&
-                      customer.commissionBoxNumbers.includes(boxNum);
+                      card.commissionMode === 'BOX' &&
+                      card.commissionBoxNumbers.includes(boxNum);
                     const isNext = !isPaid && summary.nextBoxNumber === boxNum;
                     const isSelected = selectedPaidTx?.boxNumber === boxNum;
 
@@ -973,7 +983,7 @@ export function DigitalCardModal({
                           </span>
                         ) : (
                           <span className="mt-1 text-[9px] font-semibold text-slate-400">
-                            {formatNaira(customer.planAmount)}
+                            {formatNaira(card.planAmount)}
                           </span>
                         )}
                         {tx && !tx.synced && (
@@ -1019,6 +1029,14 @@ export function DigitalCardModal({
                               {tx.type === 'CREATE_CUSTOMER' && (
                                 <span>Enrolled (Cycle #{tx.cycle})</span>
                               )}
+                              {tx.type === 'CREATE_CARD' && (
+                                <span className="text-emerald-800">Hand Created</span>
+                              )}
+                              {tx.type === 'UPDATE_CARD' && (
+                                <span className="text-blue-800">
+                                  Hand Updated ({tx.changes?.length ?? 0})
+                                </span>
+                              )}
                               {tx.type === 'UPDATE_CUSTOMER' && (
                                 <span className="text-blue-800">
                                   Info Updated ({tx.changes?.length ?? 0} field
@@ -1049,13 +1067,18 @@ export function DigitalCardModal({
                                 'font-black',
                                 tx.type === 'PAYOUT'
                                   ? 'text-red-700'
-                                  : tx.type === 'UPDATE_CUSTOMER' || tx.type === 'START_NEW_CYCLE'
+                                  : tx.type === 'UPDATE_CUSTOMER' ||
+                                      tx.type === 'START_NEW_CYCLE' ||
+                                      tx.type === 'CREATE_CARD' ||
+                                      tx.type === 'UPDATE_CARD'
                                     ? 'text-slate-500'
                                     : 'text-emerald-800'
                               )}
                             >
                               {tx.type === 'CREATE_CUSTOMER' ||
                               tx.type === 'UPDATE_CUSTOMER' ||
+                              tx.type === 'CREATE_CARD' ||
+                              tx.type === 'UPDATE_CARD' ||
                               tx.type === 'START_NEW_CYCLE'
                                 ? formatShortDate(tx.localDate)
                                 : `${tx.type === 'PAYOUT' ? '−' : '+'}${formatNaira(tx.amount)}`}
@@ -1153,7 +1176,7 @@ export function DigitalCardModal({
                       <Check className="h-5 w-5 stroke-[2.5]" />
                       {busy
                         ? 'Saving...'
-                        : `Mark #${summary.nextBoxNumber} · ${formatNaira(customer.planAmount)}`}
+                        : `Mark #${summary.nextBoxNumber} · ${formatNaira(card.planAmount)}`}
                     </Button>
                   )}
                 </div>

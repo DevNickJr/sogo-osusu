@@ -26,7 +26,7 @@ import { Card } from './ui/card';
 
 export function EndOfDaySummary() {
   const { ledger } = useApp();
-  const { getDailyReconciliation, customersById, today } = ledger;
+  const { getDailyReconciliation, customersById, cardsById, today } = ledger;
 
   const [selectedDateOverride, setSelectedDateOverride] = useState<string | null>(null);
   const selectedDate = selectedDateOverride ?? today;
@@ -210,6 +210,7 @@ export function EndOfDaySummary() {
           <div className="divide-y divide-slate-100">
             {summary.entries.map((tx) => {
               const customer = customersById.get(tx.customerId);
+              const card = cardsById.get(tx.cardId ?? tx.customerId);
               const isPayout = tx.type === 'PAYOUT';
               const isComm = tx.isCommissionBox || tx.commissionAmount > 0;
               return (
@@ -234,6 +235,11 @@ export function EndOfDaySummary() {
                   <div className="min-w-0 flex-1">
                     <p className="truncate text-sm font-extrabold text-slate-900">
                       {customer?.name ?? 'Unknown Customer'}
+                      {card && (
+                        <span className="ml-1.5 text-xs font-bold text-emerald-800">
+                          · {card.label}
+                        </span>
+                      )}
                     </p>
                     <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] font-bold text-slate-500">
                       <span>

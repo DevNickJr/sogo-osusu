@@ -7,18 +7,19 @@ export interface ICustomer extends Document {
   name: string;
   phone: string;
   address: string;
-  planFrequency: PlanFrequency;
-  planAmount: number;
-  totalBoxes: number;
-  commissionMode: CommissionMode;
-  commissionBoxPosition: CommissionBoxPosition;
-  commissionBoxNumbers: number[];
-  commissionAmount: number;
-  currentCycle: number;
-  cycleStartDate: string; // YYYY-MM-DD
   active: boolean;
   lastPaidDate?: string;
   notes?: string;
+  // Legacy optional fields retained strictly for backward-compatibility with pre-refactor docs
+  planFrequency?: PlanFrequency;
+  planAmount?: number;
+  totalBoxes?: number;
+  commissionMode?: CommissionMode;
+  commissionBoxPosition?: CommissionBoxPosition;
+  commissionBoxNumbers?: number[];
+  commissionAmount?: number;
+  currentCycle?: number;
+  cycleStartDate?: string;
   clientCreatedAt: string;
   clientUpdatedAt: string;
   createdAt: Date;
@@ -32,40 +33,25 @@ const CustomerSchema = new Schema<ICustomer>(
     name: { type: String, required: true, trim: true, maxlength: 120 },
     phone: { type: String, required: true, trim: true, maxlength: 30 },
     address: { type: String, default: '', trim: true, maxlength: 240 },
-    planFrequency: {
-      type: String,
-      enum: ['DAILY', 'WEEKLY', 'MONTHLY'],
-      required: true,
-      default: 'DAILY',
-    },
-    planAmount: { type: Number, required: true, min: 1 },
-    totalBoxes: { type: Number, required: true, min: 1, max: 366 },
-    commissionMode: {
-      type: String,
-      enum: ['BOX', 'FIXED'],
-      required: true,
-      default: 'BOX',
-    },
-    commissionBoxPosition: {
-      type: String,
-      enum: ['FIRST', 'LAST', 'CUSTOM'],
-      required: true,
-      default: 'LAST',
-    },
-    commissionBoxNumbers: { type: [Number], default: [] },
-    commissionAmount: { type: Number, required: true, min: 0, default: 0 },
-    currentCycle: { type: Number, required: true, min: 1, default: 1 },
-    cycleStartDate: { type: String, required: true },
     active: { type: Boolean, default: true },
     lastPaidDate: { type: String },
     notes: { type: String, maxlength: 500 },
+    // Legacy optional plan fields (new hands live in SavingsCard collection)
+    planFrequency: { type: String, enum: ['DAILY', 'WEEKLY', 'MONTHLY'] },
+    planAmount: { type: Number },
+    totalBoxes: { type: Number },
+    commissionMode: { type: String, enum: ['BOX', 'FIXED'] },
+    commissionBoxPosition: { type: String, enum: ['FIRST', 'LAST', 'CUSTOM'] },
+    commissionBoxNumbers: { type: [Number], default: undefined },
+    commissionAmount: { type: Number },
+    currentCycle: { type: Number },
+    cycleStartDate: { type: String },
     clientCreatedAt: { type: String, required: true },
     clientUpdatedAt: { type: String, required: true },
   },
   { timestamps: true }
 );
 
-// Unique customer UUID per collector
 CustomerSchema.index({ ownerId: 1, id: 1 }, { unique: true });
 CustomerSchema.index({ ownerId: 1, name: 1 });
 CustomerSchema.index({ ownerId: 1, phone: 1 });

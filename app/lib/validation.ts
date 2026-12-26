@@ -12,6 +12,19 @@ export const customerSchema = z.object({
   name: z.string().trim().min(2, 'Enter customer name').max(120),
   phone: z.string().trim().min(7, 'Enter valid phone number').max(30),
   address: z.string().trim().max(240).default(''),
+  active: z.boolean().default(true),
+  lastPaidDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  notes: z.string().max(500).optional(),
+  createdAt: z.string().min(1),
+  updatedAt: z.string().min(1),
+  synced: z.boolean().optional(),
+});
+
+export const savingsCardSchema = z.object({
+  id: z.string().min(1).max(100),
+  ownerId: z.string().min(1).max(100),
+  customerId: z.string().min(1).max(100),
+  label: z.string().trim().min(1).max(80).default('Daily Hand'),
   planFrequency: planFrequencySchema,
   planAmount: z.number().int().positive('Amount must be greater than ₦0').max(100_000_000),
   totalBoxes: z.number().int().min(1).max(366),
@@ -40,7 +53,16 @@ export const transactionSchema = z.object({
   id: z.string().min(1).max(100),
   ownerId: z.string().min(1).max(100),
   customerId: z.string().min(1).max(100),
-  type: z.enum(['CREATE_CUSTOMER', 'UPDATE_CUSTOMER', 'START_NEW_CYCLE', 'MARK_BOX', 'PAYOUT']),
+  cardId: z.string().min(1).max(100).optional(),
+  type: z.enum([
+    'CREATE_CUSTOMER',
+    'UPDATE_CUSTOMER',
+    'CREATE_CARD',
+    'UPDATE_CARD',
+    'START_NEW_CYCLE',
+    'MARK_BOX',
+    'PAYOUT',
+  ]),
   cycle: z.number().int().min(1),
   amount: z.number().int().min(0).max(500_000_000),
   boxNumber: z.number().int().min(1).max(366).optional(),
@@ -61,11 +83,22 @@ export const syncQueuePayloadSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('CREATE_CUSTOMER'),
     customer: customerSchema,
+    card: savingsCardSchema.optional(),
     transaction: transactionSchema,
   }),
   z.object({
     type: z.literal('UPDATE_CUSTOMER'),
     customer: customerSchema,
+    transaction: transactionSchema,
+  }),
+  z.object({
+    type: z.literal('CREATE_CARD'),
+    card: savingsCardSchema,
+    transaction: transactionSchema,
+  }),
+  z.object({
+    type: z.literal('UPDATE_CARD'),
+    card: savingsCardSchema,
     transaction: transactionSchema,
   }),
   z.object({
@@ -88,7 +121,15 @@ export const syncBatchRequestSchema = z.object({
     .array(
       z.object({
         transactionId: z.string().min(1).max(100),
-        action: z.enum(['CREATE_CUSTOMER', 'UPDATE_CUSTOMER', 'START_NEW_CYCLE', 'MARK_BOX', 'PAYOUT']),
+        action: z.enum([
+          'CREATE_CUSTOMER',
+          'UPDATE_CUSTOMER',
+          'CREATE_CARD',
+          'UPDATE_CARD',
+          'START_NEW_CYCLE',
+          'MARK_BOX',
+          'PAYOUT',
+        ]),
         payload: syncQueuePayloadSchema,
         createdAt: z.string().min(1),
       })

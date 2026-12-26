@@ -55,6 +55,7 @@ export function AccountPanel({
     localOrphanCount,
     syncFeedback,
     customers,
+    cards,
     transactions,
     syncNow,
     pullBootstrap,
@@ -92,7 +93,7 @@ export function AccountPanel({
     setPulling(false);
     if (res.ok) {
       onNotify(
-        `Refreshed ${res.data.customers} customers & ${res.data.transactions} events from cloud.`,
+        `Refreshed ${res.data.customers} customers, ${res.data.cards} hands & ${res.data.transactions} events from cloud.`,
         'success'
       );
     } else {
@@ -154,13 +155,17 @@ export function AccountPanel({
           )}
         </div>
 
-        <div className="grid grid-cols-2 gap-2 text-center tabular-nums">
+        <div className="grid grid-cols-3 gap-2 text-center tabular-nums">
           <div className="rounded-xl bg-slate-100 p-2.5">
-            <p className="text-xs font-bold text-slate-600">Customers</p>
+            <p className="text-[11px] font-bold text-slate-600">Customers</p>
             <p className="text-lg font-black text-slate-900">{customers.length}</p>
           </div>
+          <div className="rounded-xl bg-emerald-50 p-2.5">
+            <p className="text-[11px] font-bold text-emerald-800">Hands</p>
+            <p className="text-lg font-black text-emerald-950">{cards.length}</p>
+          </div>
           <div className="rounded-xl bg-slate-100 p-2.5">
-            <p className="text-xs font-bold text-slate-600">Local Events</p>
+            <p className="text-[11px] font-bold text-slate-600">Events</p>
             <p className="text-lg font-black text-slate-900">{transactions.length}</p>
           </div>
         </div>

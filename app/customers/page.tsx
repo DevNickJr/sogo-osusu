@@ -5,8 +5,8 @@ import Link from 'next/link';
 import {
   ArrowLeft,
   ChevronRight,
-  Crown,
   History,
+  Layers,
   MapPin,
   Phone,
   Plus,
@@ -24,11 +24,11 @@ import { Button } from '@/app/components/ui/button';
 import { Card } from '@/app/components/ui/card';
 import { Input } from '@/app/components/ui/input';
 
-type SortKey = 'name' | 'balance' | 'recent' | 'lifetime';
+type SortKey = 'name' | 'balance' | 'hands' | 'recent';
 
 export default function CustomersManagementPage() {
   const { mode, ledger } = useApp();
-  const { customers, summariesByCustomerId } = ledger;
+  const { customers, cards, cardsByCustomerId, customerAggregatesById } = ledger;
 
   const [query, setQuery] = useState('');
   const [showArchived, setShowArchived] = useState(true);
@@ -37,22 +37,22 @@ export default function CustomersManagementPage() {
 
   const stats = useMemo(() => {
     let activeCount = 0;
-    let archivedCount = 0;
     let totalActiveSavings = 0;
     let totalEdits = 0;
 
     for (const c of customers) {
       if (c.active) activeCount += 1;
-      else archivedCount += 1;
-      const s = summariesByCustomerId.get(c.id);
-      if (s) {
-        totalActiveSavings += s.withdrawableBalance;
-        totalEdits += s.allTransactions.filter((t) => t.type === 'UPDATE_CUSTOMER').length;
+      const agg = customerAggregatesById.get(c.id);
+      if (agg) {
+        totalActiveSavings += agg.totalWithdrawableBalance;
+        totalEdits += agg.allTransactions.filter(
+          (t) => t.type === 'UPDATE_CUSTOMER' || t.type === 'UPDATE_CARD'
+        ).length;
       }
     }
 
-    return { activeCount, archivedCount, totalActiveSavings, totalEdits };
-  }, [customers, summariesByCustomerId]);
+    return { activeCount, totalHands: cards.length, totalActiveSavings, totalEdits };
+  }, [customers, cards.length, customerAggregatesById]);
 
   const rows = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -60,28 +60,32 @@ export default function CustomersManagementPage() {
       .filter((c) => (showArchived ? true : c.active))
       .filter((c) => {
         if (!q) return true;
+        const handLabels = (cardsByCustomerId.get(c.id) ?? [])
+          .map((card) => card.label.toLowerCase())
+          .join(' ');
         return (
           c.name.toLowerCase().includes(q) ||
           c.phone.toLowerCase().includes(q) ||
-          c.address.toLowerCase().includes(q)
+          c.address.toLowerCase().includes(q) ||
+          handLabels.includes(q)
         );
       });
 
     return [...list].sort((a, b) => {
-      const sa = summariesByCustomerId.get(a.id);
-      const sb = summariesByCustomerId.get(b.id);
+      const aa = customerAggregatesById.get(a.id);
+      const ab = customerAggregatesById.get(b.id);
       if (sortBy === 'balance') {
-        return (sb?.withdrawableBalance ?? 0) - (sa?.withdrawableBalance ?? 0);
+        return (ab?.totalWithdrawableBalance ?? 0) - (aa?.totalWithdrawableBalance ?? 0);
       }
-      if (sortBy === 'lifetime') {
-        return (sb?.lifetimeCollected ?? 0) - (sa?.lifetimeCollected ?? 0);
+      if (sortBy === 'hands') {
+        return (ab?.totalCardsCount ?? 0) - (aa?.totalCardsCount ?? 0);
       }
       if (sortBy === 'recent') {
         return (b.updatedAt || '').localeCompare(a.updatedAt || '');
       }
       return a.name.localeCompare(b.name);
     });
-  }, [customers, summariesByCustomerId, query, showArchived, sortBy]);
+  }, [customers, cardsByCustomerId, customerAggregatesById, query, showArchived, sortBy]);
 
   if (mode === 'loading') {
     return (
@@ -97,7 +101,6 @@ export default function CustomersManagementPage() {
 
   return (
     <div className="min-h-dvh bg-[#f5f7f4] pb-16">
-      {/* Header */}
       <header className="sticky top-0 z-30 border-b-2 border-slate-200 bg-white/95 backdrop-blur-md pt-safe">
         <div className="mx-auto flex max-w-3xl items-center justify-between gap-2 px-3 py-3">
           <div className="flex min-w-0 items-center gap-2.5">
@@ -113,7 +116,7 @@ export default function CustomersManagementPage() {
                 Manage Customers
               </h1>
               <p className="truncate text-xs font-semibold text-slate-500">
-                Edit plans, archive accounts &amp; view audit trails
+                People, multiple hands &amp; audit trails
               </p>
             </div>
           </div>
@@ -126,18 +129,14 @@ export default function CustomersManagementPage() {
       </header>
 
       <main className="mx-auto max-w-3xl space-y-4 px-3 pt-4">
-        {/* Portfolio Summary Strip */}
         <div className="grid grid-cols-3 gap-2 tabular-nums">
           <Card className="p-3">
             <p className="text-[10px] font-extrabold uppercase tracking-wide text-slate-500">
-              Active / Paused
+              People / Hands
             </p>
             <p className="mt-0.5 text-lg font-black text-slate-900">
               {stats.activeCount}
-              <span className="text-sm font-bold text-slate-400">
-                {' '}
-                / {stats.archivedCount}
-              </span>
+              <span className="text-sm font-bold text-slate-400"> / {stats.totalHands}</span>
             </p>
           </Card>
           <Card className="p-3">
@@ -156,14 +155,13 @@ export default function CustomersManagementPage() {
           </Card>
         </div>
 
-        {/* Search + Sort + Archived toggle */}
         <div className="space-y-2.5">
           <div className="relative">
             <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
             <Input
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search customers by name, phone, or shop..."
+              placeholder="Search customer, phone, shop, or hand name..."
               className="pl-10"
             />
           </div>
@@ -172,9 +170,9 @@ export default function CustomersManagementPage() {
             <div className="flex flex-wrap gap-1.5">
               {(
                 [
-                  { id: 'name', label: 'A–Z' },
+                  { id: 'name', label: 'A-Z' },
                   { id: 'balance', label: 'Balance' },
-                  { id: 'lifetime', label: 'Lifetime' },
+                  { id: 'hands', label: 'Most Hands' },
                   { id: 'recent', label: 'Updated' },
                 ] as Array<{ id: SortKey; label: string }>
               ).map((opt) => (
@@ -201,12 +199,11 @@ export default function CustomersManagementPage() {
                 onChange={(e) => setShowArchived(e.target.checked)}
                 className="h-4 w-4 accent-emerald-700"
               />
-              Show paused/archived
+              Show paused
             </label>
           </div>
         </div>
 
-        {/* Management Table / Cards */}
         {rows.length === 0 ? (
           <Card className="p-8 text-center">
             <Settings2 className="mx-auto h-8 w-8 text-slate-400" />
@@ -215,16 +212,15 @@ export default function CustomersManagementPage() {
         ) : (
           <div className="space-y-2.5">
             {rows.map((customer) => {
-              const s = summariesByCustomerId.get(customer.id);
+              const agg = customerAggregatesById.get(customer.id);
+              const customerCards = cardsByCustomerId.get(customer.id) ?? [];
               const editCount =
-                s?.allTransactions.filter((t) => t.type === 'UPDATE_CUSTOMER').length ?? 0;
+                agg?.allTransactions.filter(
+                  (t) => t.type === 'UPDATE_CUSTOMER' || t.type === 'UPDATE_CARD'
+                ).length ?? 0;
 
               return (
-                <Link
-                  key={customer.id}
-                  href={`/customers/${customer.id}`}
-                  className="block"
-                >
+                <Link key={customer.id} href={`/customers/${customer.id}`} className="block">
                   <Card
                     className={cn(
                       'p-4 transition-all hover:border-emerald-500 active:scale-[0.99]',
@@ -232,7 +228,7 @@ export default function CustomersManagementPage() {
                     )}
                   >
                     <div className="flex items-start justify-between gap-3">
-                      <div className="min-w-0 flex-1 space-y-1">
+                      <div className="min-w-0 flex-1 space-y-1.5">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <h2 className="truncate text-base font-black text-slate-900">
                             {customer.name}
@@ -240,11 +236,12 @@ export default function CustomersManagementPage() {
                           <Badge variant={customer.active ? 'emerald' : 'red'}>
                             {customer.active ? 'Active' : 'Paused'}
                           </Badge>
-                          <Badge variant="slate">
-                            {PLAN_DEFAULTS[customer.planFrequency].label}
+                          <Badge variant="slate" className="tabular-nums">
+                            <Layers className="h-3 w-3" />
+                            {customerCards.length} hand{customerCards.length === 1 ? '' : 's'}
                           </Badge>
                           {editCount > 0 && (
-                            <Badge variant="outline" className="text-blue-800 border-blue-300 bg-blue-50">
+                            <Badge variant="outline" className="border-blue-300 bg-blue-50 text-blue-800">
                               <History className="h-3 w-3" />
                               {editCount} edit{editCount === 1 ? '' : 's'}
                             </Badge>
@@ -264,31 +261,36 @@ export default function CustomersManagementPage() {
                           )}
                         </div>
 
-                        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-1 text-xs font-bold tabular-nums">
-                          <span className="text-slate-800">
-                            {formatNaira(customer.planAmount)} × {customer.totalBoxes}
-                          </span>
-                          <span className="inline-flex items-center gap-1 text-amber-800">
-                            <Crown className="h-3 w-3" />
-                            {customer.commissionMode === 'BOX'
-                              ? customer.commissionBoxNumbers.length > 0
-                                ? `Box ${customer.commissionBoxNumbers.map((b) => `#${b}`).join(',')}`
-                                : 'No fee'
-                              : `${formatNaira(customer.commissionAmount)} flat`}
-                          </span>
+                        {customerCards.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5 pt-0.5">
+                            {customerCards.map((card) => (
+                              <span
+                                key={card.id}
+                                className={cn(
+                                  'rounded-lg border px-2 py-0.5 text-[11px] font-bold tabular-nums',
+                                  card.active
+                                    ? 'border-slate-200 bg-slate-50 text-slate-800'
+                                    : 'border-red-200 bg-red-50 text-red-700 line-through'
+                                )}
+                              >
+                                {card.label}: {formatNaira(card.planAmount)} /{' '}
+                                {PLAN_DEFAULTS[card.planFrequency].boxUnit.toLowerCase()}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+
+                        <div className="flex flex-wrap items-center gap-x-4 gap-y-0.5 text-xs font-bold tabular-nums">
                           <span className="text-emerald-800">
-                            Balance: {formatNaira(s?.withdrawableBalance ?? 0)}
+                            Total Balance: {formatNaira(agg?.totalWithdrawableBalance ?? 0)}
                           </span>
                           <span className="text-slate-500">
-                            Lifetime: {formatNaira(s?.lifetimeCollected ?? 0)}
+                            Lifetime: {formatNaira(agg?.lifetimeCollected ?? 0)}
+                          </span>
+                          <span className="text-[11px] font-medium text-slate-400">
+                            Updated {formatShortDate(customer.updatedAt)}
                           </span>
                         </div>
-
-                        <p className="text-[11px] font-medium text-slate-400">
-                          Updated {formatShortDate(customer.updatedAt)} · Cycle #
-                          {s?.currentCycle ?? customer.currentCycle} (
-                          {s?.completedCyclesCount ?? 0} completed)
-                        </p>
                       </div>
 
                       <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-slate-100 text-slate-600">

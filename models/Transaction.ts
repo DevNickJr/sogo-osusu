@@ -4,7 +4,8 @@ import type { CustomerFieldChange, LedgerEventType, PaymentMethod, PayoutType } 
 export interface ITransaction extends Document {
   transactionId: string; // Globally unique client-generated UUID idempotency key
   ownerId: mongoose.Types.ObjectId;
-  customerId: string; // Matches Customer.id (client UUID)
+  customerId: string; // Matches Customer.id (person UUID)
+  cardId?: string; // Matches SavingsCard.id (hand UUID; falls back to customerId for legacy events)
   type: LedgerEventType;
   cycle: number;
   amount: number;
@@ -26,13 +27,21 @@ export interface ITransaction extends Document {
 
 const TransactionSchema = new Schema<ITransaction>(
   {
-    // Strict idempotency guarantee: duplicate retries never double-credit
     transactionId: { type: String, required: true, unique: true, trim: true },
     ownerId: { type: Schema.Types.ObjectId, ref: 'User', required: true, index: true },
     customerId: { type: String, required: true, index: true },
+    cardId: { type: String, index: true },
     type: {
       type: String,
-      enum: ['CREATE_CUSTOMER', 'UPDATE_CUSTOMER', 'START_NEW_CYCLE', 'MARK_BOX', 'PAYOUT'],
+      enum: [
+        'CREATE_CUSTOMER',
+        'UPDATE_CUSTOMER',
+        'CREATE_CARD',
+        'UPDATE_CARD',
+        'START_NEW_CYCLE',
+        'MARK_BOX',
+        'PAYOUT',
+      ],
       required: true,
     },
     cycle: { type: Number, required: true, min: 1 },
@@ -64,17 +73,22 @@ const TransactionSchema = new Schema<ITransaction>(
   { timestamps: true }
 );
 
-// Fast lookups for card rendering and End-of-Day reconciliation
 TransactionSchema.index({ ownerId: 1, customerId: 1, cycle: 1 });
+TransactionSchema.index({ ownerId: 1, cardId: 1, cycle: 1 });
 TransactionSchema.index({ ownerId: 1, localDate: 1 });
 TransactionSchema.index({ ownerId: 1, timestamp: -1 });
 
-// Partial unique index prevents two different MARK_BOX events from marking the same box in the same cycle
+// Partial unique index scoped per SavingsCard (hand) so one customer can mark Box #1 on multiple hands!
 TransactionSchema.index(
-  { ownerId: 1, customerId: 1, cycle: 1, boxNumber: 1 },
+  { ownerId: 1, cardId: 1, cycle: 1, boxNumber: 1 },
   {
+    name: 'owner_card_cycle_box_unique',
     unique: true,
-    partialFilterExpression: { type: 'MARK_BOX', boxNumber: { $type: 'number' } },
+    partialFilterExpression: {
+      type: 'MARK_BOX',
+      cardId: { $type: 'string' },
+      boxNumber: { $type: 'number' },
+    },
   }
 );
 

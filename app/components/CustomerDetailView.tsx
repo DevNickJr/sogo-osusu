@@ -10,11 +10,15 @@ import {
   ArrowUpRight,
   CalendarPlus,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Clock,
   Crown,
   History,
+  Layers,
   PencilLine,
   Phone,
+  Plus,
   Save,
   UserCheck,
   UserX,
@@ -24,6 +28,7 @@ import type {
   CommissionMode,
   Customer,
   PlanFrequency,
+  SavingsCard,
 } from '@/app/lib/db';
 import { formatNaira, formatShortDate, formatTime } from '@/app/lib/format';
 import {
@@ -34,6 +39,7 @@ import {
 import { cn } from '@/app/lib/utils';
 import { useApp } from '@/app/providers/AppProvider';
 import { AuthGate } from './AuthGate';
+import { AddCardModal } from './AddCardModal';
 import { DigitalCardModal } from './DigitalCardModal';
 import { Badge } from './ui/badge';
 import { Button } from './ui/button';
@@ -49,11 +55,17 @@ interface CustomerDetailViewProps {
 export function CustomerDetailView({ customerId }: CustomerDetailViewProps) {
   const { mode, ledger } = useApp();
   const customer = ledger.customersById.get(customerId) ?? null;
-  const summary = ledger.summariesByCustomerId.get(customerId) ?? null;
+  const customerCards = ledger.cardsByCustomerId.get(customerId) ?? [];
+  const agg = ledger.customerAggregatesById.get(customerId) ?? null;
 
-  const [showCardModal, setShowCardModal] = useState(false);
+  const [selectedCardId, setSelectedCardId] = useState<string | null>(null);
+  const [editingCardId, setEditingCardId] = useState<string | null>(null);
+  const [showAddHand, setShowAddHand] = useState(false);
   const [auditFilter, setAuditFilter] = useState<AuditFilter>('ALL');
-  const [banner, setBanner] = useState<{ message: string; tone: 'success' | 'warning' | 'error' } | null>(null);
+  const [banner, setBanner] = useState<{
+    message: string;
+    tone: 'success' | 'warning' | 'error';
+  } | null>(null);
 
   if (mode === 'loading') {
     return (
@@ -67,7 +79,7 @@ export function CustomerDetailView({ customerId }: CustomerDetailViewProps) {
     return <AuthGate />;
   }
 
-  if (!customer || !summary) {
+  if (!customer || !agg) {
     return (
       <div className="flex min-h-dvh flex-col items-center justify-center bg-[#f5f7f4] px-6 text-center space-y-4">
         <Card className="max-w-sm p-6 space-y-3">
@@ -90,24 +102,31 @@ export function CustomerDetailView({ customerId }: CustomerDetailViewProps) {
     );
   }
 
-  const auditEvents = [...summary.allTransactions]
+  const auditEvents = [...agg.allTransactions]
     .reverse()
     .filter((tx) => {
       if (auditFilter === 'CHANGES') {
-        return tx.type === 'UPDATE_CUSTOMER' || tx.type === 'CREATE_CUSTOMER';
+        return (
+          tx.type === 'UPDATE_CUSTOMER' ||
+          tx.type === 'CREATE_CUSTOMER' ||
+          tx.type === 'CREATE_CARD' ||
+          tx.type === 'UPDATE_CARD'
+        );
       }
       if (auditFilter === 'PAYMENTS') return tx.type === 'MARK_BOX';
       if (auditFilter === 'PAYOUTS') return tx.type === 'PAYOUT';
       return true;
     });
 
-  const editsCount = summary.allTransactions.filter(
-    (t) => t.type === 'UPDATE_CUSTOMER'
+  const editsCount = agg.allTransactions.filter(
+    (t) =>
+      t.type === 'UPDATE_CUSTOMER' ||
+      t.type === 'UPDATE_CARD' ||
+      t.type === 'CREATE_CARD'
   ).length;
 
   return (
     <div className="min-h-dvh bg-[#f5f7f4] pb-16">
-      {/* Header */}
       <header className="sticky top-0 z-30 border-b-2 border-slate-200 bg-white/95 backdrop-blur-md pt-safe">
         <div className="mx-auto flex max-w-3xl items-center justify-between gap-2 px-3 py-3">
           <div className="flex min-w-0 items-center gap-2.5">
@@ -137,8 +156,9 @@ export function CustomerDetailView({ customerId }: CustomerDetailViewProps) {
             </div>
           </div>
 
-          <Button size="sm" onClick={() => setShowCardModal(true)}>
-            Open Card
+          <Button size="sm" onClick={() => setShowAddHand(true)}>
+            <Plus className="h-4 w-4" />
+            Add Hand
           </Button>
         </div>
       </header>
@@ -162,20 +182,17 @@ export function CustomerDetailView({ customerId }: CustomerDetailViewProps) {
           </div>
         )}
 
-        {/* Lifetime & Cycle Snapshot */}
+        {/* Combined Portfolio Snapshot across ALL hands */}
         <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 tabular-nums">
-          <Card className="p-3 border-emerald-200 bg-emerald-50/60">
+          <Card className="border-emerald-200 bg-emerald-50/60 p-3">
             <p className="text-[10px] font-extrabold uppercase tracking-wide text-emerald-800">
-              Current Balance
+              Combined Balance
             </p>
             <p className="mt-0.5 text-lg font-black text-emerald-950">
-              {formatNaira(summary.withdrawableBalance)}
+              {formatNaira(agg.totalWithdrawableBalance)}
             </p>
             <p className="text-[10px] font-bold text-emerald-700">
-              Box {summary.completedBoxesCount}/{summary.totalBoxes} · C{summary.currentCycle}
-              {summary.carriedOverBalance > 0
-                ? ` · +${formatNaira(summary.carriedOverBalance)} prev`
-                : ''}
+              Across {agg.totalCardsCount} hand{agg.totalCardsCount === 1 ? '' : 's'}
             </p>
           </Card>
 
@@ -184,11 +201,10 @@ export function CustomerDetailView({ customerId }: CustomerDetailViewProps) {
               Lifetime Saved
             </p>
             <p className="mt-0.5 text-lg font-black text-slate-900">
-              {formatNaira(summary.lifetimeCollected)}
+              {formatNaira(agg.lifetimeCollected)}
             </p>
             <p className="text-[10px] font-bold text-slate-500">
-              {summary.completedCyclesCount} completed cycle
-              {summary.completedCyclesCount === 1 ? '' : 's'}
+              {agg.activeCardsCount} active hand{agg.activeCardsCount === 1 ? '' : 's'}
             </p>
           </Card>
 
@@ -197,48 +213,185 @@ export function CustomerDetailView({ customerId }: CustomerDetailViewProps) {
               Lifetime Payouts
             </p>
             <p className="mt-0.5 text-lg font-black text-slate-900">
-              {formatNaira(summary.lifetimePaidOut)}
+              {formatNaira(agg.lifetimePaidOut)}
             </p>
             <p className="text-[10px] font-bold text-slate-500">
               Enrolled {formatShortDate(customer.createdAt)}
             </p>
           </Card>
 
-          <Card className="p-3 border-blue-200 bg-blue-50/60">
+          <Card className="border-blue-200 bg-blue-50/60 p-3">
             <p className="text-[10px] font-extrabold uppercase tracking-wide text-blue-800">
-              Profile Edits
+              Audit Events
             </p>
-            <p className="mt-0.5 text-lg font-black text-blue-950">{editsCount}</p>
+            <p className="mt-0.5 text-lg font-black text-blue-950">
+              {agg.allTransactions.length}
+            </p>
             <p className="text-[10px] font-bold text-blue-700">
-              {summary.allTransactions.length} total events
+              {editsCount} edit{editsCount === 1 ? '' : 's'} / hand change{editsCount === 1 ? '' : 's'}
             </p>
           </Card>
         </div>
 
-        {/* Editable Customer Details Form (keyed by updatedAt to stay fresh after save) */}
-        <EditCustomerForm
+        {/* All Hands / Savings Cards belonging to this Customer */}
+        <section className="space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Layers className="h-5 w-5 text-emerald-700" />
+              <h2 className="text-base font-black text-slate-900">
+                Savings Hands ({customerCards.length})
+              </h2>
+            </div>
+            <Button variant="subtle" size="sm" onClick={() => setShowAddHand(true)}>
+              <Plus className="h-4 w-4" />
+              Add Another Hand
+            </Button>
+          </div>
+
+          {customerCards.map((card) => {
+            const summary = ledger.summariesByCardId.get(card.id);
+            const isEditing = editingCardId === card.id;
+            const pct = summary
+              ? Math.min(
+                  100,
+                  Math.round(
+                    (summary.completedBoxesCount / Math.max(1, summary.totalBoxes)) * 100
+                  )
+                )
+              : 0;
+
+            return (
+              <Card
+                key={card.id}
+                className={cn(
+                  'overflow-hidden',
+                  !card.active && 'border-slate-300 bg-slate-50 opacity-90'
+                )}
+              >
+                <div className="p-4 space-y-3">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <h3 className="text-base font-black text-slate-900">
+                          {card.label}
+                        </h3>
+                        <Badge variant={card.active ? 'emerald' : 'red'}>
+                          {card.active ? 'Active' : 'Paused'}
+                        </Badge>
+                        <Badge variant="slate">
+                          {PLAN_DEFAULTS[card.planFrequency].label}
+                        </Badge>
+                      </div>
+                      <p className="mt-0.5 text-xs font-semibold text-slate-600 tabular-nums">
+                        {formatNaira(card.planAmount)} / box · {card.totalBoxes} boxes ·{' '}
+                        {card.commissionMode === 'BOX'
+                          ? card.commissionBoxNumbers.length > 0
+                            ? `Fee box: ${card.commissionBoxNumbers.map((b) => `#${b}`).join(', ')}`
+                            : 'No fee'
+                          : `Fixed fee: ${formatNaira(card.commissionAmount)}`}
+                      </p>
+                    </div>
+
+                    <div className="text-right tabular-nums shrink-0">
+                      <p className="text-sm font-black text-emerald-900">
+                        {formatNaira(summary?.withdrawableBalance ?? 0)}
+                      </p>
+                      <p className="text-[10px] font-bold text-slate-500">
+                        C{summary?.currentCycle ?? card.currentCycle} ·{' '}
+                        {summary?.completedBoxesCount ?? 0}/{card.totalBoxes}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="h-2 w-full overflow-hidden rounded-full bg-slate-200">
+                    <div
+                      className={cn(
+                        'h-full rounded-full transition-all',
+                        summary?.isCycleComplete ? 'bg-amber-500' : 'bg-emerald-600'
+                      )}
+                      style={{ width: `${pct}%` }}
+                    />
+                  </div>
+
+                  <div className="flex gap-2">
+                    <Button
+                      size="sm"
+                      className="flex-1"
+                      onClick={() => setSelectedCardId(card.id)}
+                    >
+                      Open Card
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      className="flex-1"
+                      onClick={() => setEditingCardId(isEditing ? null : card.id)}
+                    >
+                      {isEditing ? (
+                        <>
+                          <ChevronUp className="h-4 w-4" /> Close Edit
+                        </>
+                      ) : (
+                        <>
+                          <ChevronDown className="h-4 w-4" /> Edit Plan
+                        </>
+                      )}
+                    </Button>
+                  </div>
+                </div>
+
+                {isEditing && (
+                  <div className="border-t-2 border-slate-200 bg-slate-50 p-4">
+                    <EditCardForm
+                      key={`${card.id}-${card.updatedAt}`}
+                      card={card}
+                      completedBoxesCount={summary?.completedBoxesCount ?? 0}
+                      onSave={async (input) => {
+                        const res = await ledger.updateCard(card.id, input);
+                        if (!res.ok) {
+                          setBanner({ message: res.message, tone: 'error' });
+                          return;
+                        }
+                        if (res.data.changesCount === 0) {
+                          setBanner({ message: 'No hand changes detected.', tone: 'warning' });
+                        } else {
+                          setBanner({
+                            message: `Updated "${res.data.card.label}" (${res.data.changesCount} change${res.data.changesCount === 1 ? '' : 's'} logged).`,
+                            tone: 'success',
+                          });
+                        }
+                        setEditingCardId(null);
+                      }}
+                    />
+                  </div>
+                )}
+              </Card>
+            );
+          })}
+        </section>
+
+        {/* Person Profile Edit Form */}
+        <EditCustomerProfileForm
           key={`${customer.id}-${customer.updatedAt}`}
           customer={customer}
-          completedBoxesCount={summary.completedBoxesCount}
           onSave={async (payload) => {
             const res = await ledger.updateCustomer(customer.id, payload);
             if (!res.ok) {
               setBanner({ message: res.message, tone: 'error' });
-              return false;
+              return;
             }
             if (res.data.changesCount === 0) {
-              setBanner({ message: 'No changes detected.', tone: 'warning' });
-              return true;
+              setBanner({ message: 'No profile changes detected.', tone: 'warning' });
+              return;
             }
             setBanner({
-              message: `Saved ${res.data.changesCount} change${res.data.changesCount === 1 ? '' : 's'} and logged to the audit trail.`,
+              message: `Saved ${res.data.changesCount} profile change${res.data.changesCount === 1 ? '' : 's'} to the audit trail.`,
               tone: 'success',
             });
-            return true;
           }}
         />
 
-        {/* Audit Trail & Full Activity Timeline */}
+        {/* Unified Audit Trail across Profile & ALL Hands */}
         <Card className="overflow-hidden">
           <div className="border-b-2 border-slate-200 bg-white p-4 space-y-3">
             <div className="flex items-center justify-between gap-2">
@@ -246,10 +399,10 @@ export function CustomerDetailView({ customerId }: CustomerDetailViewProps) {
                 <History className="h-5 w-5 text-blue-700" />
                 <div>
                   <h2 className="text-base font-black text-slate-900">
-                    Audit Trail &amp; History
+                    Unified Audit Trail
                   </h2>
                   <p className="text-xs font-semibold text-slate-500">
-                    Immutable log of every profile change, payment &amp; payout
+                    Profile edits, hands added/updated, payments &amp; payouts
                   </p>
                 </div>
               </div>
@@ -260,7 +413,7 @@ export function CustomerDetailView({ customerId }: CustomerDetailViewProps) {
               {(
                 [
                   { id: 'ALL', label: 'All Events' },
-                  { id: 'CHANGES', label: `Info Changes (${editsCount + 1})` },
+                  { id: 'CHANGES', label: 'Profile & Plan Changes' },
                   { id: 'PAYMENTS', label: 'Payments' },
                   { id: 'PAYOUTS', label: 'Payouts' },
                 ] as Array<{ id: AuditFilter; label: string }>
@@ -289,16 +442,17 @@ export function CustomerDetailView({ customerId }: CustomerDetailViewProps) {
           ) : (
             <div className="divide-y divide-slate-100">
               {auditEvents.map((tx) => {
-                const isUpdate = tx.type === 'UPDATE_CUSTOMER';
-                const isCreate = tx.type === 'CREATE_CUSTOMER';
+                const isUpdate = tx.type === 'UPDATE_CUSTOMER' || tx.type === 'UPDATE_CARD';
+                const isCreate = tx.type === 'CREATE_CUSTOMER' || tx.type === 'CREATE_CARD';
                 const isRollover = tx.type === 'START_NEW_CYCLE';
                 const isPayout = tx.type === 'PAYOUT';
                 const isComm = tx.isCommissionBox || tx.commissionAmount > 0;
+                const cardLabel = tx.cardId ? ledger.cardsById.get(tx.cardId)?.label : undefined;
 
                 return (
                   <div key={tx.id} className="p-4 space-y-2">
                     <div className="flex items-start justify-between gap-3">
-                      <div className="flex items-start gap-2.5 min-w-0">
+                      <div className="flex min-w-0 items-start gap-2.5">
                         <div
                           className={cn(
                             'mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl',
@@ -330,15 +484,20 @@ export function CustomerDetailView({ customerId }: CustomerDetailViewProps) {
 
                         <div className="min-w-0">
                           <p className="text-sm font-black text-slate-900">
-                            {isUpdate && 'Customer Details Changed'}
+                            {tx.type === 'UPDATE_CUSTOMER' && 'Profile Details Changed'}
+                            {tx.type === 'UPDATE_CARD' && `Hand Plan Changed`}
+                            {tx.type === 'CREATE_CARD' && `Added New Hand`}
+                            {tx.type === 'CREATE_CUSTOMER' && 'Customer Enrolled'}
                             {isRollover && `Started Cycle #${tx.cycle} (Carried Over Savings)`}
-                            {isCreate && 'Customer Enrolled'}
                             {tx.type === 'MARK_BOX' &&
                               `Marked Box #${tx.boxNumber} (Cycle #${tx.cycle})`}
                             {isPayout &&
                               `${tx.payoutType === 'FULL_CYCLE' ? 'Full Payout' : 'Partial Payout'} (Cycle #${tx.cycle})`}
                           </p>
                           <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-bold text-slate-500 tabular-nums">
+                            {cardLabel && (
+                              <span className="text-emerald-800">{cardLabel}</span>
+                            )}
                             <span>
                               {formatShortDate(tx.localDate)} · {formatTime(tx.timestamp)}
                             </span>
@@ -348,7 +507,7 @@ export function CustomerDetailView({ customerId }: CustomerDetailViewProps) {
                               </span>
                             ) : (
                               <span className="inline-flex items-center gap-0.5 text-amber-700">
-                                <Clock className="h-3 w-3" /> Pending sync
+                                <Clock className="h-3 w-3" /> Pending
                               </span>
                             )}
                           </div>
@@ -356,7 +515,7 @@ export function CustomerDetailView({ customerId }: CustomerDetailViewProps) {
                       </div>
 
                       {!isUpdate && !isCreate && !isRollover && (
-                        <div className="text-right tabular-nums shrink-0">
+                        <div className="shrink-0 text-right tabular-nums">
                           <p
                             className={cn(
                               'text-sm font-black',
@@ -367,22 +526,16 @@ export function CustomerDetailView({ customerId }: CustomerDetailViewProps) {
                             {formatNaira(tx.amount)}
                           </p>
                           {tx.type === 'MARK_BOX' && tx.commissionAmount > 0 && (
-                            <Badge variant="amber" className="text-[9px] px-1.5 py-0">
+                            <Badge variant="amber" className="px-1.5 py-0 text-[9px]">
                               Fee {formatNaira(tx.commissionAmount)}
-                            </Badge>
-                          )}
-                          {isPayout && tx.startsNewCycle && (
-                            <Badge variant="slate" className="text-[9px] px-1.5 py-0">
-                              Card Reset
                             </Badge>
                           )}
                         </div>
                       )}
                     </div>
 
-                    {/* Field-by-field Diffs for UPDATE_CUSTOMER */}
                     {isUpdate && tx.changes && tx.changes.length > 0 && (
-                      <div className="ml-11 rounded-xl border border-blue-200 bg-blue-50/60 p-2.5 space-y-1.5 text-xs">
+                      <div className="ml-11 space-y-1.5 rounded-xl border border-blue-200 bg-blue-50/60 p-2.5 text-xs">
                         {tx.changes.map((diff, idx) => (
                           <div
                             key={`${tx.id}-${diff.field}-${idx}`}
@@ -409,7 +562,7 @@ export function CustomerDetailView({ customerId }: CustomerDetailViewProps) {
                       </p>
                     )}
 
-                    <p className="ml-11 font-mono text-[10px] text-slate-400 truncate">
+                    <p className="ml-11 truncate font-mono text-[10px] text-slate-400">
                       Event ID: {tx.id}
                     </p>
                   </div>
@@ -420,26 +573,151 @@ export function CustomerDetailView({ customerId }: CustomerDetailViewProps) {
         </Card>
       </main>
 
+      <AddCardModal
+        open={showAddHand}
+        customerId={customer.id}
+        customerName={customer.name}
+        onClose={() => setShowAddHand(false)}
+        onCreated={(label) =>
+          setBanner({
+            message: `Added new hand "${label}" for ${customer.name}.`,
+            tone: 'success',
+          })
+        }
+      />
+
       <DigitalCardModal
-        customerId={showCardModal ? customer.id : null}
-        onClose={() => setShowCardModal(false)}
+        cardId={selectedCardId}
+        onClose={() => setSelectedCardId(null)}
         onNotify={(msg, tone) => setBanner({ message: msg, tone: tone ?? 'success' })}
       />
     </div>
   );
 }
 
-function EditCustomerForm({
+function EditCustomerProfileForm({
   customer,
-  completedBoxesCount,
   onSave,
 }: {
   customer: Customer;
-  completedBoxesCount: number;
   onSave: (input: {
     name: string;
     phone: string;
     address?: string;
+    active: boolean;
+    notes?: string;
+    changeReason?: string;
+  }) => Promise<void>;
+}) {
+  const [name, setName] = useState(customer.name);
+  const [phone, setPhone] = useState(customer.phone);
+  const [address, setAddress] = useState(customer.address);
+  const [active, setActive] = useState(customer.active);
+  const [notes, setNotes] = useState(customer.notes ?? '');
+  const [changeReason, setChangeReason] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  async function handleSubmit(e: FormEvent) {
+    e.preventDefault();
+    setSaving(true);
+    await onSave({ name, phone, address, active, notes, changeReason });
+    setSaving(false);
+    setChangeReason('');
+  }
+
+  return (
+    <Card className="p-4 sm:p-5">
+      <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-base font-black text-slate-900">
+              Customer Profile Details
+            </h2>
+            <p className="text-xs font-semibold text-slate-500">
+              Shared across all of this customer&apos;s hands
+            </p>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setActive((prev) => !prev)}
+            className={cn(
+              'inline-flex min-h-10 items-center gap-1.5 rounded-xl border-2 px-3 text-xs font-extrabold',
+              active
+                ? 'border-emerald-300 bg-emerald-50 text-emerald-900'
+                : 'border-red-300 bg-red-50 text-red-900'
+            )}
+          >
+            {active ? (
+              <>
+                <UserCheck className="h-4 w-4" /> Active
+              </>
+            ) : (
+              <>
+                <UserX className="h-4 w-4" /> Paused
+              </>
+            )}
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <label className="block space-y-1">
+            <span className="text-xs font-extrabold uppercase tracking-wide text-slate-700">
+              Full Name
+            </span>
+            <Input required value={name} onChange={(e) => setName(e.target.value)} />
+          </label>
+          <label className="block space-y-1">
+            <span className="text-xs font-extrabold uppercase tracking-wide text-slate-700">
+              Phone Number
+            </span>
+            <Input required type="tel" value={phone} onChange={(e) => setPhone(e.target.value)} />
+          </label>
+        </div>
+
+        <label className="block space-y-1">
+          <span className="text-xs font-extrabold uppercase tracking-wide text-slate-700">
+            Shop / Address Note
+          </span>
+          <Input value={address} onChange={(e) => setAddress(e.target.value)} />
+        </label>
+
+        <label className="block space-y-1">
+          <span className="text-xs font-extrabold uppercase tracking-wide text-slate-700">
+            Customer Notes
+          </span>
+          <Textarea value={notes} onChange={(e) => setNotes(e.target.value)} className="min-h-16" />
+        </label>
+
+        <label className="block space-y-1">
+          <span className="text-xs font-extrabold uppercase tracking-wide text-blue-800">
+            Reason for Change (Audit Note, Optional)
+          </span>
+          <Input
+            value={changeReason}
+            onChange={(e) => setChangeReason(e.target.value)}
+            placeholder="e.g., Changed phone number or moved shop"
+          />
+        </label>
+
+        <Button type="submit" size="lg" className="w-full" disabled={saving}>
+          <Save className="h-4 w-4" />
+          {saving ? 'Saving Profile...' : 'Save Profile Changes'}
+        </Button>
+      </form>
+    </Card>
+  );
+}
+
+function EditCardForm({
+  card,
+  completedBoxesCount,
+  onSave,
+}: {
+  card: SavingsCard;
+  completedBoxesCount: number;
+  onSave: (input: {
+    label: string;
     planFrequency: PlanFrequency;
     planAmount: number;
     totalBoxes: number;
@@ -451,27 +729,25 @@ function EditCustomerForm({
     active: boolean;
     notes?: string;
     changeReason?: string;
-  }) => Promise<boolean>;
+  }) => Promise<void>;
 }) {
-  const [name, setName] = useState(customer.name);
-  const [phone, setPhone] = useState(customer.phone);
-  const [address, setAddress] = useState(customer.address);
-  const [planFrequency, setPlanFrequency] = useState<PlanFrequency>(customer.planFrequency);
-  const [planAmountStr, setPlanAmountStr] = useState(String(customer.planAmount));
-  const [totalBoxesStr, setTotalBoxesStr] = useState(String(customer.totalBoxes));
-  const [commissionMode, setCommissionMode] = useState<CommissionMode>(customer.commissionMode);
+  const [label, setLabel] = useState(card.label);
+  const [planFrequency, setPlanFrequency] = useState<PlanFrequency>(card.planFrequency);
+  const [planAmountStr, setPlanAmountStr] = useState(String(card.planAmount));
+  const [totalBoxesStr, setTotalBoxesStr] = useState(String(card.totalBoxes));
+  const [commissionMode, setCommissionMode] = useState<CommissionMode>(card.commissionMode);
   const [commissionPos, setCommissionPos] = useState<CommissionBoxPosition>(
-    customer.commissionBoxPosition
+    card.commissionBoxPosition
   );
   const [commissionBoxCountStr, setCommissionBoxCountStr] = useState(
-    String(customer.commissionBoxNumbers.length || 1)
+    String(card.commissionBoxNumbers.length || 1)
   );
   const [customBoxesInput, setCustomBoxesInput] = useState(
-    customer.commissionBoxNumbers.join(', ')
+    card.commissionBoxNumbers.join(', ')
   );
-  const [fixedFeeStr, setFixedFeeStr] = useState(String(customer.commissionAmount));
-  const [active, setActive] = useState(customer.active);
-  const [notes, setNotes] = useState(customer.notes ?? '');
+  const [fixedFeeStr, setFixedFeeStr] = useState(String(card.commissionAmount));
+  const [active, setActive] = useState(card.active);
+  const [notes, setNotes] = useState(card.notes ?? '');
   const [changeReason, setChangeReason] = useState('');
   const [saving, setSaving] = useState(false);
 
@@ -510,20 +786,11 @@ function EditCustomerForm({
     [planAmount, totalBoxes, commissionMode, resolvedBoxes, fixedFeeStr]
   );
 
-  const planChangedMidCycle =
-    completedBoxesCount > 0 &&
-    (planAmount !== customer.planAmount ||
-      totalBoxes !== customer.totalBoxes ||
-      commissionMode !== customer.commissionMode ||
-      plannedCommission !== customer.commissionAmount);
-
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     setSaving(true);
     await onSave({
-      name,
-      phone,
-      address,
+      label,
       planFrequency,
       planAmount,
       totalBoxes,
@@ -541,241 +808,182 @@ function EditCustomerForm({
   }
 
   return (
-    <Card className="p-4 sm:p-5">
-      <form onSubmit={(e) => void handleSubmit(e)} className="space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 className="text-base font-black text-slate-900">
-              Edit Customer Details &amp; Plan
-            </h2>
-            <p className="text-xs font-semibold text-slate-500">
-              Every save records a before/after entry in the audit trail
-            </p>
-          </div>
+    <form onSubmit={(e) => void handleSubmit(e)} className="space-y-3">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-xs font-extrabold uppercase tracking-wide text-slate-700">
+          Edit Hand Settings
+        </span>
+        <button
+          type="button"
+          onClick={() => setActive((prev) => !prev)}
+          className={cn(
+            'rounded-lg border px-2.5 py-1 text-xs font-extrabold',
+            active
+              ? 'border-emerald-300 bg-emerald-50 text-emerald-900'
+              : 'border-red-300 bg-red-50 text-red-900'
+          )}
+        >
+          {active ? 'Hand Active' : 'Hand Paused'}
+        </button>
+      </div>
 
+      <Input
+        required
+        value={label}
+        onChange={(e) => setLabel(e.target.value)}
+        placeholder="Hand label (e.g., Daily Shop Hand)"
+      />
+
+      <div className="grid grid-cols-3 gap-2">
+        {(['DAILY', 'WEEKLY', 'MONTHLY'] as PlanFrequency[]).map((freq) => (
           <button
+            key={freq}
             type="button"
-            onClick={() => setActive((prev) => !prev)}
+            onClick={() => setPlanFrequency(freq)}
             className={cn(
-              'inline-flex min-h-10 items-center gap-1.5 rounded-xl border-2 px-3 text-xs font-extrabold',
-              active
-                ? 'border-emerald-300 bg-emerald-50 text-emerald-900'
-                : 'border-red-300 bg-red-50 text-red-900'
+              'min-h-10 rounded-xl border-2 text-xs font-extrabold',
+              planFrequency === freq
+                ? 'border-emerald-700 bg-emerald-700 text-white'
+                : 'border-slate-300 bg-white text-slate-800'
             )}
           >
-            {active ? (
-              <>
-                <UserCheck className="h-4 w-4" /> Active
-              </>
-            ) : (
-              <>
-                <UserX className="h-4 w-4" /> Paused / Archived
-              </>
+            {PLAN_DEFAULTS[freq].label}
+          </button>
+        ))}
+      </div>
+
+      <div className="grid grid-cols-2 gap-2.5">
+        <label className="block space-y-1">
+          <span className="text-[11px] font-bold text-slate-700">Amount / Box (₦)</span>
+          <Input
+            required
+            type="number"
+            min={1}
+            inputMode="numeric"
+            value={planAmountStr}
+            onChange={(e) => setPlanAmountStr(e.target.value)}
+            className="bg-white font-extrabold tabular-nums"
+          />
+        </label>
+        <label className="block space-y-1">
+          <span className="text-[11px] font-bold text-slate-700">Total Boxes</span>
+          <Input
+            required
+            type="number"
+            min={Math.max(1, completedBoxesCount)}
+            max={366}
+            inputMode="numeric"
+            value={totalBoxesStr}
+            onChange={(e) => setTotalBoxesStr(e.target.value)}
+            className="bg-white font-extrabold tabular-nums"
+          />
+        </label>
+      </div>
+
+      <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 space-y-2">
+        <div className="flex items-center justify-between text-xs font-extrabold text-amber-950">
+          <span className="inline-flex items-center gap-1">
+            <Crown className="h-3.5 w-3.5 text-amber-700" />
+            Commission
+          </span>
+          <span className="tabular-nums">{formatNaira(plannedCommission)} / cycle</span>
+        </div>
+
+        <div className="grid grid-cols-2 gap-1.5">
+          <button
+            type="button"
+            onClick={() => setCommissionMode('BOX')}
+            className={cn(
+              'min-h-9 rounded-lg text-xs font-extrabold',
+              commissionMode === 'BOX' ? 'bg-white text-slate-900 shadow-xs' : 'text-amber-900'
             )}
+          >
+            By Box
+          </button>
+          <button
+            type="button"
+            onClick={() => setCommissionMode('FIXED')}
+            className={cn(
+              'min-h-9 rounded-lg text-xs font-extrabold',
+              commissionMode === 'FIXED' ? 'bg-white text-slate-900 shadow-xs' : 'text-amber-900'
+            )}
+          >
+            Fixed Fee (₦)
           </button>
         </div>
 
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <label className="block space-y-1">
-            <span className="text-xs font-extrabold uppercase tracking-wide text-slate-700">
-              Full Name
-            </span>
-            <Input required value={name} onChange={(e) => setName(e.target.value)} />
-          </label>
-          <label className="block space-y-1">
-            <span className="text-xs font-extrabold uppercase tracking-wide text-slate-700">
-              Phone Number
-            </span>
-            <Input required type="tel" value={phone} onChange={(e) => setPhone(e.target.value)} />
-          </label>
-        </div>
-
-        <label className="block space-y-1">
-          <span className="text-xs font-extrabold uppercase tracking-wide text-slate-700">
-            Shop / Address Note
-          </span>
-          <Input value={address} onChange={(e) => setAddress(e.target.value)} />
-        </label>
-
-        {/* Plan Frequency */}
-        <div className="space-y-1.5">
-          <span className="text-xs font-extrabold uppercase tracking-wide text-slate-700">
-            Plan Frequency
-          </span>
-          <div className="grid grid-cols-3 gap-2">
-            {(['DAILY', 'WEEKLY', 'MONTHLY'] as PlanFrequency[]).map((freq) => (
-              <button
-                key={freq}
-                type="button"
-                onClick={() => setPlanFrequency(freq)}
-                className={cn(
-                  'min-h-11 rounded-xl border-2 text-xs font-extrabold',
-                  planFrequency === freq
-                    ? 'border-emerald-700 bg-emerald-700 text-white'
-                    : 'border-slate-300 bg-white text-slate-800'
-                )}
-              >
-                {PLAN_DEFAULTS[freq].label}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div className="grid grid-cols-2 gap-3">
-          <label className="block space-y-1">
-            <span className="text-xs font-extrabold uppercase tracking-wide text-slate-700">
-              Amount / Box (₦)
-            </span>
-            <Input
-              required
-              type="number"
-              min={1}
-              inputMode="numeric"
-              value={planAmountStr}
-              onChange={(e) => setPlanAmountStr(e.target.value)}
-              className="tabular-nums font-extrabold"
-            />
-          </label>
-          <label className="block space-y-1">
-            <span className="text-xs font-extrabold uppercase tracking-wide text-slate-700">
-              Total Boxes
-            </span>
-            <Input
-              required
-              type="number"
-              min={Math.max(1, completedBoxesCount)}
-              max={366}
-              inputMode="numeric"
-              value={totalBoxesStr}
-              onChange={(e) => setTotalBoxesStr(e.target.value)}
-              className="tabular-nums font-extrabold"
-            />
-          </label>
-        </div>
-
-        {/* Commission Controls */}
-        <div className="rounded-2xl border-2 border-amber-300 bg-amber-50/60 p-3.5 space-y-3">
-          <div className="flex items-center justify-between gap-2">
-            <span className="inline-flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wide text-amber-950">
-              <Crown className="h-4 w-4 text-amber-700" />
-              Commission Rule
-            </span>
-            <span className="text-xs font-black text-amber-900 tabular-nums">
-              {formatNaira(plannedCommission)} / cycle
-            </span>
-          </div>
-
-          <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-amber-100/80 p-1">
-            <button
-              type="button"
-              onClick={() => setCommissionMode('BOX')}
-              className={cn(
-                'min-h-10 rounded-lg text-xs font-extrabold',
-                commissionMode === 'BOX' ? 'bg-white text-slate-900 shadow-xs' : 'text-amber-900'
-              )}
-            >
-              By Box
-            </button>
-            <button
-              type="button"
-              onClick={() => setCommissionMode('FIXED')}
-              className={cn(
-                'min-h-10 rounded-lg text-xs font-extrabold',
-                commissionMode === 'FIXED' ? 'bg-white text-slate-900 shadow-xs' : 'text-amber-900'
-              )}
-            >
-              Fixed Fee (₦)
-            </button>
-          </div>
-
-          {commissionMode === 'BOX' ? (
-            <div className="space-y-2">
-              <div className="grid grid-cols-3 gap-1.5">
-                {(
-                  [
-                    { id: 'FIRST', label: 'Box #1' },
-                    { id: 'LAST', label: `Box #${totalBoxes}` },
-                    { id: 'CUSTOM', label: 'Custom #' },
-                  ] as Array<{ id: CommissionBoxPosition; label: string }>
-                ).map((opt) => (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => setCommissionPos(opt.id)}
-                    className={cn(
-                      'min-h-10 rounded-lg border-2 text-xs font-extrabold tabular-nums',
-                      commissionPos === opt.id
-                        ? 'border-amber-600 bg-amber-600 text-white'
-                        : 'border-amber-300 bg-white text-slate-800'
-                    )}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
-              {commissionPos === 'CUSTOM' ? (
-                <Input
-                  value={customBoxesInput}
-                  onChange={(e) => setCustomBoxesInput(e.target.value)}
-                  placeholder="e.g., 1, 16"
-                  className="bg-white tabular-nums"
-                />
-              ) : (
-                <Input
-                  type="number"
-                  min={0}
-                  max={totalBoxes}
-                  value={commissionBoxCountStr}
-                  onChange={(e) => setCommissionBoxCountStr(e.target.value)}
-                  className="bg-white tabular-nums"
-                />
-              )}
+        {commissionMode === 'BOX' ? (
+          <div className="space-y-2">
+            <div className="grid grid-cols-3 gap-1.5">
+              {(
+                [
+                  { id: 'FIRST', label: 'Box #1' },
+                  { id: 'LAST', label: `Box #${totalBoxes}` },
+                  { id: 'CUSTOM', label: 'Custom' },
+                ] as Array<{ id: CommissionBoxPosition; label: string }>
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setCommissionPos(opt.id)}
+                  className={cn(
+                    'min-h-9 rounded-lg border text-xs font-extrabold',
+                    commissionPos === opt.id
+                      ? 'border-amber-600 bg-amber-600 text-white'
+                      : 'border-amber-300 bg-white text-slate-800'
+                  )}
+                >
+                  {opt.label}
+                </button>
+              ))}
             </div>
-          ) : (
-            <Input
-              type="number"
-              min={0}
-              max={planAmount * totalBoxes}
-              inputMode="numeric"
-              value={fixedFeeStr}
-              onChange={(e) => setFixedFeeStr(e.target.value)}
-              className="bg-white tabular-nums font-extrabold"
-            />
-          )}
-        </div>
-
-        {planChangedMidCycle && (
-          <div className="flex items-start gap-2 rounded-xl border-2 border-amber-300 bg-amber-50 p-3 text-xs font-bold text-amber-950">
-            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
-            <span>
-              {completedBoxesCount} box{completedBoxesCount === 1 ? ' is' : 'es are'} already marked in this cycle. Previous payments keep their original recorded amounts so your cash bag math stays exact.
-            </span>
+            {commissionPos === 'CUSTOM' ? (
+              <Input
+                value={customBoxesInput}
+                onChange={(e) => setCustomBoxesInput(e.target.value)}
+                placeholder="e.g., 1, 16"
+                className="bg-white tabular-nums"
+              />
+            ) : (
+              <Input
+                type="number"
+                min={0}
+                max={totalBoxes}
+                value={commissionBoxCountStr}
+                onChange={(e) => setCommissionBoxCountStr(e.target.value)}
+                className="bg-white tabular-nums"
+              />
+            )}
           </div>
-        )}
-
-        <label className="block space-y-1">
-          <span className="text-xs font-extrabold uppercase tracking-wide text-slate-700">
-            Customer Notes
-          </span>
-          <Textarea value={notes} onChange={(e) => setNotes(e.target.value)} className="min-h-16" />
-        </label>
-
-        <label className="block space-y-1">
-          <span className="text-xs font-extrabold uppercase tracking-wide text-blue-800">
-            Reason for Change (Audit Note, Optional)
-          </span>
+        ) : (
           <Input
-            value={changeReason}
-            onChange={(e) => setChangeReason(e.target.value)}
-            placeholder="e.g., Moved shop, increased daily savings from ₦2k to ₦3k"
+            type="number"
+            min={0}
+            max={planAmount * totalBoxes}
+            value={fixedFeeStr}
+            onChange={(e) => setFixedFeeStr(e.target.value)}
+            className="bg-white font-extrabold tabular-nums"
           />
-        </label>
+        )}
+      </div>
 
-        <Button type="submit" size="lg" className="w-full" disabled={saving}>
-          <Save className="h-4 w-4" />
-          {saving ? 'Saving & Logging Audit Entry...' : 'Save Changes'}
-        </Button>
-      </form>
-    </Card>
+      <Input
+        value={notes}
+        onChange={(e) => setNotes(e.target.value)}
+        placeholder="Hand notes (optional)"
+        className="bg-white"
+      />
+      <Input
+        value={changeReason}
+        onChange={(e) => setChangeReason(e.target.value)}
+        placeholder="Reason for change (audit note, optional)"
+        className="bg-white"
+      />
+
+      <Button type="submit" className="w-full" disabled={saving}>
+        <Save className="h-4 w-4" />
+        {saving ? 'Saving Hand...' : 'Save Hand Changes'}
+      </Button>
+    </form>
   );
 }
