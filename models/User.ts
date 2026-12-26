@@ -32,5 +32,14 @@ const UserSchema = new Schema<IUser>(
   { timestamps: true }
 );
 
+// Refresh cached model in dev HMR if schema gained new paths (e.g., `role`)
+if (
+  process.env.NODE_ENV !== 'production' &&
+  mongoose.models.User &&
+  !mongoose.models.User.schema.path('role')
+) {
+  delete mongoose.models.User;
+}
+
 export const User: Model<IUser> =
   mongoose.models.User || mongoose.model<IUser>('User', UserSchema);

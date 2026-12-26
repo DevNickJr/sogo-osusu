@@ -77,21 +77,28 @@ export function verifySessionToken(token: string | undefined): SessionPayload | 
   }
 }
 
-export function attachSessionCookie(res: NextResponse, token: string): void {
+function isSecureRequest(request?: Request): boolean {
+  if (!request) return false;
+  const proto = request.headers.get('x-forwarded-proto');
+  if (proto) return proto.split(',')[0].trim() === 'https';
+  return request.url.startsWith('https://');
+}
+
+export function attachSessionCookie(res: NextResponse, token: string, request?: Request): void {
   res.cookies.set(SESSION_COOKIE_NAME, token, {
     httpOnly: true,
     sameSite: 'lax',
-    secure: process.env.NODE_ENV === 'production',
+    secure: isSecureRequest(request),
     path: '/',
     maxAge: SESSION_MAX_AGE_SECONDS,
   });
 }
 
-export function clearSessionCookie(res: NextResponse): void {
+export function clearSessionCookie(res: NextResponse, request?: Request): void {
   res.cookies.set(SESSION_COOKIE_NAME, '', {
     httpOnly: true,
     sameSite: 'lax',
-    secure: process.env.NODE_ENV === 'production',
+    secure: isSecureRequest(request),
     path: '/',
     maxAge: 0,
   });

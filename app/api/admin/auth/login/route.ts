@@ -33,7 +33,7 @@ export async function POST(request: Request) {
 
     const token = signAdminToken({ userId: String(admin._id), email: admin.email });
     const response = NextResponse.json({ admin: toPublicAdmin(admin) });
-    attachAdminCookie(response, token);
+    attachAdminCookie(response, token, request);
     return response;
   } catch (err) {
     console.error('[api/admin/auth/login]', err);

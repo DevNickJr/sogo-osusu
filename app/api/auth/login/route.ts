@@ -60,7 +60,7 @@ export async function POST(request: Request) {
       user: toPublicUser(user),
       deviceSwitched: Boolean(switchDevice),
     });
-    attachSessionCookie(response, token);
+    attachSessionCookie(response, token, request);
     return response;
   } catch (err) {
     console.error('[api/auth/login]', err);

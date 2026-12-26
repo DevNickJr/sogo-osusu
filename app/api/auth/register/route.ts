@@ -58,7 +58,7 @@ export async function POST(request: Request) {
 
     const token = signSessionToken({ userId: String(user._id), email: user.email });
     const response = NextResponse.json({ user: toPublicUser(user) }, { status: 201 });
-    attachSessionCookie(response, token);
+    attachSessionCookie(response, token, request);
     return response;
   } catch (err) {
     console.error('[api/auth/register]', err);
