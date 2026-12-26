@@ -1,13 +1,8 @@
 import { spawnSync } from "node:child_process";
 import withSerwistInit from "@serwist/next";
 
-// This is optional!
-// A revision helps Serwist version a precached page. This
-// avoids outdated precached responses being used. Using
-// `git rev-parse HEAD` might not the most efficient way
-// of determining a revision, however. You may prefer to use
-// the hashes of every extra file you precache.
-const revision = spawnSync("git", ["rev-parse", "HEAD"], { encoding: "utf-8" }).stdout ?? crypto.randomUUID();
+const gitRev = spawnSync("git", ["rev-parse", "HEAD"], { encoding: "utf-8" }).stdout?.trim();
+const revision = gitRev || crypto.randomUUID();
 
 const nextConfig = {
   cacheComponents: true,
@@ -23,14 +18,17 @@ const nextConfig = {
 };
 
 const withSerwist = withSerwistInit({
-  additionalPrecacheEntries: [{ url: "/~offline", revision }],
-  // Note: This is only an example. If you use Pages Router,
-  // use something else that works, such as "service-worker/index.ts".
+  // Precache core app shell routes so repeat visits open immediately offline
+  additionalPrecacheEntries: [
+    { url: "/", revision },
+    { url: "/customers", revision },
+    { url: "/~offline", revision },
+  ],
   swSrc: "app/sw.ts",
   swDest: "public/sw.js",
-  disable: process.env.NODE_ENV === 'development', // Keeps dev mode fast
+  cacheOnNavigation: true,
+  reloadOnOnline: false, // Never wipe in-progress forms when signal flickers back on
+  disable: process.env.NODE_ENV === "development",
 });
 
-
 export default withSerwist(nextConfig);
-
