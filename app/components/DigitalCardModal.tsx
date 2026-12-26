@@ -1032,6 +1032,9 @@ export function DigitalCardModal({
                               {tx.type === 'CREATE_CARD' && (
                                 <span className="text-emerald-800">Hand Created</span>
                               )}
+                              {tx.type === 'OPENING_BALANCE' && (
+                                <span className="text-blue-900">Opening Balance</span>
+                              )}
                               {tx.type === 'UPDATE_CARD' && (
                                 <span className="text-blue-800">
                                   Hand Updated ({tx.changes?.length ?? 0})

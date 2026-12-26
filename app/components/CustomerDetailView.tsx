@@ -487,6 +487,7 @@ export function CustomerDetailView({ customerId }: CustomerDetailViewProps) {
                             {tx.type === 'UPDATE_CUSTOMER' && 'Profile Details Changed'}
                             {tx.type === 'UPDATE_CARD' && `Hand Plan Changed`}
                             {tx.type === 'CREATE_CARD' && `Added New Hand`}
+                            {tx.type === 'OPENING_BALANCE' && `Opening Balance (Migrated)`}
                             {tx.type === 'CREATE_CUSTOMER' && 'Customer Enrolled'}
                             {isRollover && `Started Cycle #${tx.cycle} (Carried Over Savings)`}
                             {tx.type === 'MARK_BOX' &&

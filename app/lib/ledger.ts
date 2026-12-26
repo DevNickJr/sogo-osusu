@@ -162,6 +162,10 @@ export function computeCardCycleSummary(
       if (tx.cycle > derivedCycle) {
         derivedCycle = tx.cycle;
       }
+    } else if (tx.type === 'OPENING_BALANCE') {
+      // Migrated balance held by the collector before joining the app (no fake boxes created)
+      lifetimeSavings += tx.savingsAmount;
+      lifetimeCollected += tx.savingsAmount;
     } else if (tx.type === 'MARK_BOX') {
       const boxKey = `${tx.cycle}:${tx.boxNumber ?? tx.id}`;
       if (!globalSeenBoxes.has(boxKey)) {

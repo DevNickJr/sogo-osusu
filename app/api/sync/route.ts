@@ -523,26 +523,29 @@ export async function POST(request: Request) {
                   ownerId,
                   customerId: transaction.customerId,
                   $or: [{ cardId }, { cardId: { $exists: false } }, { cardId: null }],
-                  type: { $in: ['MARK_BOX', 'PAYOUT'] },
+                  type: { $in: ['OPENING_BALANCE', 'MARK_BOX', 'PAYOUT'] },
                 }).lean()
               : await TransactionModel.find({
                   ownerId,
                   cardId,
-                  type: { $in: ['MARK_BOX', 'PAYOUT'] },
+                  type: { $in: ['OPENING_BALANCE', 'MARK_BOX', 'PAYOUT'] },
                 }).lean();
 
           const seenBoxes = new Set<string>();
           let savingsSum = 0;
           let payoutSum = 0;
           for (const t of ledgerTxs) {
-            if (t.type === 'MARK_BOX') {
+            if (t.type === 'OPENING_BALANCE') {
+              savingsSum += t.savingsAmount;
+            } else if (t.type === 'MARK_BOX') {
               const boxKey = `${t.cycle}:${t.boxNumber ?? t.transactionId}`;
               if (!seenBoxes.has(boxKey)) {
                 seenBoxes.add(boxKey);
                 savingsSum += t.savingsAmount;
               }
+            } else if (t.type === 'PAYOUT') {
+              payoutSum += t.amount;
             }
-            if (t.type === 'PAYOUT') payoutSum += t.amount;
           }
           const available = Math.max(0, savingsSum - payoutSum);
 

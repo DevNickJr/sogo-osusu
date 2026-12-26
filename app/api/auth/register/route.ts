@@ -11,6 +11,16 @@ import { User } from '@/models/User';
 
 export async function POST(request: Request) {
   try {
+    if (process.env.NEXT_PUBLIC_DISABLE_SIGNUP === 'true') {
+      return NextResponse.json(
+        {
+          error: 'SIGNUP_DISABLED',
+          message: 'Self-registration is disabled. Contact your administrator to get an account.',
+        },
+        { status: 403 }
+      );
+    }
+
     const body = await request.json().catch(() => null);
     const parsed = registerSchema.safeParse(body);
     if (!parsed.success) {

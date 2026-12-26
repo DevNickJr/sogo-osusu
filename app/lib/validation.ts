@@ -59,6 +59,7 @@ export const transactionSchema = z.object({
     'UPDATE_CUSTOMER',
     'CREATE_CARD',
     'UPDATE_CARD',
+    'OPENING_BALANCE',
     'START_NEW_CYCLE',
     'MARK_BOX',
     'PAYOUT',

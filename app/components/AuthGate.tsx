@@ -15,6 +15,8 @@ import { Button } from './ui/button';
 import { Input } from './ui/input';
 import { Card } from './ui/card';
 
+const SIGNUP_DISABLED = process.env.NEXT_PUBLIC_DISABLE_SIGNUP === 'true';
+
 export function AuthGate() {
   const {
     deviceName,
@@ -117,36 +119,38 @@ export function AuthGate() {
         ) : (
           <Card className="p-5 space-y-4">
             {/* Mode Switch */}
-            <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-slate-100 p-1">
-              <button
-                type="button"
-                onClick={() => {
-                  setTab('login');
-                  clearAuthError();
-                }}
-                className={`min-h-11 rounded-lg text-sm font-extrabold transition-all ${
-                  tab === 'login'
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600'
-                }`}
-              >
-                Sign In
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setTab('register');
-                  clearAuthError();
-                }}
-                className={`min-h-11 rounded-lg text-sm font-extrabold transition-all ${
-                  tab === 'register'
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600'
-                }`}
-              >
-                New Collector
-              </button>
-            </div>
+            {!SIGNUP_DISABLED && (
+              <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-slate-100 p-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTab('login');
+                    clearAuthError();
+                  }}
+                  className={`min-h-11 rounded-lg text-sm font-extrabold transition-all ${
+                    tab === 'login'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600'
+                  }`}
+                >
+                  Sign In
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTab('register');
+                    clearAuthError();
+                  }}
+                  className={`min-h-11 rounded-lg text-sm font-extrabold transition-all ${
+                    tab === 'register'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600'
+                  }`}
+                >
+                  New Collector
+                </button>
+              </div>
+            )}
 
             <form onSubmit={(e) => void handleSubmit(e)} className="space-y-3.5">
               {tab === 'register' && (

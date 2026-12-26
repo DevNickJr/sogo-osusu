@@ -1,10 +1,13 @@
 import mongoose, { Schema, type Document, type Model } from 'mongoose';
 
+export type UserRole = 'ADMIN' | 'COLLECTOR';
+
 export interface IUser extends Document {
   name: string;
   email: string;
   phone: string;
   passwordHash: string;
+  role: UserRole;
   activeDeviceId?: string | null;
   activeDeviceName?: string | null;
   lastDeviceSwitchAt?: Date | null;
@@ -19,6 +22,7 @@ const UserSchema = new Schema<IUser>(
     email: { type: String, required: true, unique: true, lowercase: true, trim: true },
     phone: { type: String, required: true, trim: true, maxlength: 30 },
     passwordHash: { type: String, required: true },
+    role: { type: String, enum: ['ADMIN', 'COLLECTOR'], default: 'COLLECTOR', index: true },
     // Single-Device Lock: prevents offline split-brain conflicts
     activeDeviceId: { type: String, default: null, index: true },
     activeDeviceName: { type: String, default: null },
