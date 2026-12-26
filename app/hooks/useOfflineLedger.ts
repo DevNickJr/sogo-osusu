@@ -7,6 +7,7 @@ import {
   type CommissionBoxPosition,
   type CommissionMode,
   type Customer,
+  type CustomerFieldChange,
   type LocalTransaction,
   type PaymentMethod,
   type PayoutType,
@@ -17,12 +18,13 @@ import {
   calculatePlannedCycleCommission,
   computeCustomerCycleSummary,
   computeDailyReconciliation,
+  PLAN_DEFAULTS,
   resolveCommissionBoxes,
   splitBoxContribution,
   type CustomerCycleSummary,
   type DailyReconciliationSummary,
 } from '@/app/lib/ledger';
-import { generateId, toLocalDateString } from '@/app/lib/format';
+import { formatNaira, generateId, toLocalDateString } from '@/app/lib/format';
 import { getDeviceName, getOrCreateDeviceId } from '@/app/lib/device';
 
 export type ActionResult<T = undefined> =
@@ -56,6 +58,23 @@ export interface CreateCustomerInput {
   customCommissionBoxes?: number[];
   fixedCommissionAmount?: number;
   notes?: string;
+}
+
+export interface UpdateCustomerInput {
+  name: string;
+  phone: string;
+  address?: string;
+  planFrequency: PlanFrequency;
+  planAmount: number;
+  totalBoxes: number;
+  commissionMode: CommissionMode;
+  commissionBoxPosition: CommissionBoxPosition;
+  commissionBoxCount?: number;
+  customCommissionBoxes?: number[];
+  fixedCommissionAmount?: number;
+  active: boolean;
+  notes?: string;
+  changeReason?: string;
 }
 
 export interface MarkBoxOptions {
@@ -152,6 +171,43 @@ export function useOfflineLedger({
       })
       .catch(() => undefined);
   }, [ownerId]);
+
+  // Recover any items left in 'SYNCING' state after a reload/interruption
+  useEffect(() => {
+    if (syncInFlightRef.current) return;
+    db.syncQueue
+      .where('ownerId')
+      .equals(ownerId)
+      .filter((item) => item.status === 'SYNCING')
+      .toArray()
+      .then(async (stuck) => {
+        if (stuck.length === 0) return;
+        const now = new Date().toISOString();
+        await db.syncQueue.bulkUpdate(
+          stuck
+            .filter((item) => item.id != null)
+            .map((item) => ({
+              key: item.id!,
+              changes: { status: 'PENDING' as const, updatedAt: now },
+            }))
+        );
+      })
+      .catch(() => undefined);
+  }, [ownerId]);
+
+  // Detect orphaned local-only queue records when signed into a cloud account
+  const localOrphanCount = useLiveQuery(
+    async () => {
+      if (ownerId === 'local') return 0;
+      const [localCustomers, localQueue] = await Promise.all([
+        db.customers.where('ownerId').equals('local').count(),
+        db.syncQueue.where('ownerId').equals('local').count(),
+      ]);
+      return Math.max(localCustomers, localQueue);
+    },
+    [ownerId],
+    0
+  );
 
   // Reactive IndexedDB queries (sub-50ms local reads)
   const customers = useLiveQuery(
@@ -257,9 +313,10 @@ export function useOfflineLedger({
         const deviceId = getOrCreateDeviceId();
         const deviceName = getDeviceName();
 
+        // Include 'SYNCING' as recoverable because syncInFlightRef prevents concurrent runs in this tab
         const allowedStatuses = options?.includeFailed
-          ? ['PENDING', 'FAILED']
-          : ['PENDING'];
+          ? ['PENDING', 'SYNCING', 'FAILED']
+          : ['PENDING', 'SYNCING'];
 
         const candidates = (await db.syncQueue.where('ownerId').equals(ownerId).toArray())
           .filter((item) => allowedStatuses.includes(item.status))
@@ -272,6 +329,20 @@ export function useOfflineLedger({
             message: 'All records up to date.',
           }));
           return { ok: true, data: { synced: 0 } };
+        }
+
+        // Normalize any stale SYNCING items back to PENDING before batching
+        const staleIds = candidates
+          .filter((item) => item.status === 'SYNCING' && item.id != null)
+          .map((item) => item.id!);
+        if (staleIds.length > 0) {
+          const resetNow = new Date().toISOString();
+          await db.syncQueue.bulkUpdate(
+            staleIds.map((id) => ({
+              key: id,
+              changes: { status: 'PENDING' as const, updatedAt: resetNow },
+            }))
+          );
         }
 
         // Process in ordered batches
@@ -370,7 +441,10 @@ export function useOfflineLedger({
                   await db.syncQueue.delete(item.id);
                 }
                 await db.transactions.update(item.transactionId, { synced: true });
-                if (item.action === 'CREATE_CUSTOMER' && item.payload.type === 'CREATE_CUSTOMER') {
+                if (
+                  (item.action === 'CREATE_CUSTOMER' && item.payload.type === 'CREATE_CUSTOMER') ||
+                  (item.action === 'UPDATE_CUSTOMER' && item.payload.type === 'UPDATE_CUSTOMER')
+                ) {
                   await db.customers.update(item.payload.customer.id, { synced: true });
                 }
               } else {
@@ -539,19 +613,80 @@ export function useOfflineLedger({
   }, [isCloudEnabled, isOnline, deviceLocked, pendingSyncCount, syncNow]);
 
   const retryFailedItems = useCallback(async () => {
-    const failed = (await db.syncQueue.where('ownerId').equals(ownerId).toArray()).filter(
-      (q) => q.status === 'FAILED'
+    const stuckOrFailed = (await db.syncQueue.where('ownerId').equals(ownerId).toArray()).filter(
+      (q) => q.status === 'FAILED' || q.status === 'SYNCING'
     );
-    if (failed.length === 0) return syncNow();
+    if (stuckOrFailed.length === 0) return syncNow({ includeFailed: true });
 
     await db.syncQueue.bulkUpdate(
-      failed.map((item) => ({
-        key: item.id!,
-        changes: { status: 'PENDING' as const, updatedAt: new Date().toISOString() },
-      }))
+      stuckOrFailed
+        .filter((item) => item.id != null)
+        .map((item) => ({
+          key: item.id!,
+          changes: { status: 'PENDING' as const, updatedAt: new Date().toISOString() },
+        }))
     );
     return syncNow();
   }, [ownerId, syncNow]);
+
+  /**
+   * Migrates any Local-Only Mode records into the currently signed-in cloud account
+   * so nothing collected before sign-in is stranded.
+   */
+  const claimLocalRecords = useCallback(async (): Promise<ActionResult<{ claimed: number }>> => {
+    if (!isCloudEnabled || ownerId === 'local') {
+      return {
+        ok: false,
+        code: 'OFFLINE',
+        message: 'Sign in to a cloud account to import local records.',
+      };
+    }
+
+    let claimed = 0;
+
+    await db.transaction('rw', db.customers, db.transactions, db.syncQueue, async () => {
+      const localCustomers = await db.customers.where('ownerId').equals('local').toArray();
+      const localTxs = await db.transactions.where('ownerId').equals('local').toArray();
+      const localQueue = await db.syncQueue.where('ownerId').equals('local').toArray();
+
+      for (const c of localCustomers) {
+        await db.customers.update(c.id, { ownerId, synced: false });
+        claimed += 1;
+      }
+
+      for (const t of localTxs) {
+        await db.transactions.update(t.id, { ownerId, synced: false });
+      }
+
+      for (const q of localQueue) {
+        const updatedPayload = { ...q.payload };
+        if (updatedPayload.type === 'CREATE_CUSTOMER' || updatedPayload.type === 'UPDATE_CUSTOMER') {
+          updatedPayload.customer = { ...updatedPayload.customer, ownerId };
+          updatedPayload.transaction = { ...updatedPayload.transaction, ownerId };
+        } else {
+          updatedPayload.transaction = { ...updatedPayload.transaction, ownerId };
+        }
+
+        if (q.id != null) {
+          await db.syncQueue.update(q.id, {
+            ownerId,
+            status: 'PENDING',
+            payload: updatedPayload,
+            updatedAt: new Date().toISOString(),
+          });
+        }
+      }
+    });
+
+    if (claimed > 0) {
+      setSyncFeedback({
+        status: 'idle',
+        message: `Imported ${claimed} local customer${claimed === 1 ? '' : 's'} into your account. Ready to sync.`,
+      });
+    }
+
+    return { ok: true, data: { claimed } };
+  }, [isCloudEnabled, ownerId]);
 
   /**
    * Creates a new customer locally in Dexie (<50ms) and appends CREATE_CUSTOMER to syncQueue.
@@ -664,6 +799,211 @@ export function useOfflineLedger({
       });
 
       return { ok: true, data: customer };
+    },
+    [ownerId]
+  );
+
+  /**
+   * Updates customer profile/plan details and appends an immutable UPDATE_CUSTOMER audit event
+   * recording exact field-by-field before/after changes.
+   */
+  const updateCustomer = useCallback(
+    async (
+      customerId: string,
+      input: UpdateCustomerInput
+    ): Promise<ActionResult<{ customer: Customer; changesCount: number }>> => {
+      const existing = await db.customers.get(customerId);
+      if (!existing) {
+        return { ok: false, code: 'NOT_FOUND', message: 'Customer not found.' };
+      }
+
+      const name = input.name.trim();
+      const phone = input.phone.trim();
+      const address = (input.address ?? '').trim();
+      const notes = input.notes?.trim() || undefined;
+      const planAmount = Math.round(input.planAmount);
+      const totalBoxes = Math.floor(input.totalBoxes);
+
+      if (name.length < 2) {
+        return { ok: false, code: 'VALIDATION_ERROR', message: 'Customer name must be at least 2 characters.' };
+      }
+      if (phone.length < 7) {
+        return { ok: false, code: 'VALIDATION_ERROR', message: 'Enter a valid phone number.' };
+      }
+      if (!Number.isFinite(planAmount) || planAmount <= 0) {
+        return { ok: false, code: 'VALIDATION_ERROR', message: 'Contribution amount must be greater than ₦0.' };
+      }
+      if (!Number.isFinite(totalBoxes) || totalBoxes < 1 || totalBoxes > 366) {
+        return { ok: false, code: 'VALIDATION_ERROR', message: 'Boxes per cycle must be between 1 and 366.' };
+      }
+
+      const existingTxs = await db.transactions.where('customerId').equals(customerId).toArray();
+      const localDate = toLocalDateString();
+      const summary = computeCustomerCycleSummary(existing, existingTxs, localDate);
+
+      if (totalBoxes < summary.completedBoxesCount) {
+        return {
+          ok: false,
+          code: 'VALIDATION_ERROR',
+          message: `Cannot reduce total boxes below ${summary.completedBoxesCount} because ${summary.completedBoxesCount} boxes are already marked in Cycle #${summary.currentCycle}.`,
+        };
+      }
+
+      const highestMarkedBox = summary.markedBoxNumbers[summary.markedBoxNumbers.length - 1] ?? 0;
+      if (totalBoxes < highestMarkedBox) {
+        return {
+          ok: false,
+          code: 'VALIDATION_ERROR',
+          message: `Cannot reduce total boxes below #${highestMarkedBox} because Box #${highestMarkedBox} is already marked.`,
+        };
+      }
+
+      const commissionBoxNumbers = resolveCommissionBoxes(
+        totalBoxes,
+        input.commissionMode,
+        input.commissionBoxPosition,
+        input.customCommissionBoxes ?? [],
+        input.commissionBoxCount ?? 1
+      );
+
+      const commissionAmount = calculatePlannedCycleCommission({
+        planAmount,
+        totalBoxes,
+        commissionMode: input.commissionMode,
+        commissionBoxNumbers,
+        commissionAmount: Math.round(input.fixedCommissionAmount ?? 0),
+      });
+
+      if (commissionAmount > planAmount * totalBoxes) {
+        return {
+          ok: false,
+          code: 'VALIDATION_ERROR',
+          message: 'Collector commission cannot exceed total cycle savings.',
+        };
+      }
+
+      // Compute exact field-by-field audit diff
+      const changes: CustomerFieldChange[] = [];
+      const pushDiff = (field: string, label: string, from: string, to: string) => {
+        if (from !== to) {
+          changes.push({ field, label, from, to });
+        }
+      };
+
+      pushDiff('name', 'Name', existing.name, name);
+      pushDiff('phone', 'Phone', existing.phone, phone);
+      pushDiff('address', 'Shop / Address', existing.address || '—', address || '—');
+      pushDiff(
+        'planFrequency',
+        'Plan Frequency',
+        PLAN_DEFAULTS[existing.planFrequency].label,
+        PLAN_DEFAULTS[input.planFrequency].label
+      );
+      pushDiff(
+        'planAmount',
+        'Amount per Box',
+        formatNaira(existing.planAmount),
+        formatNaira(planAmount)
+      );
+      pushDiff('totalBoxes', 'Total Boxes', String(existing.totalBoxes), String(totalBoxes));
+      pushDiff(
+        'commissionMode',
+        'Commission Mode',
+        existing.commissionMode === 'BOX' ? 'By Box' : 'Fixed Fee',
+        input.commissionMode === 'BOX' ? 'By Box' : 'Fixed Fee'
+      );
+
+      const oldBoxesLabel =
+        existing.commissionMode === 'BOX'
+          ? existing.commissionBoxNumbers.length > 0
+            ? existing.commissionBoxNumbers.map((b) => `#${b}`).join(', ')
+            : 'None'
+          : '—';
+      const newBoxesLabel =
+        input.commissionMode === 'BOX'
+          ? commissionBoxNumbers.length > 0
+            ? commissionBoxNumbers.map((b) => `#${b}`).join(', ')
+            : 'None'
+          : '—';
+      pushDiff('commissionBoxNumbers', 'Commission Box(es)', oldBoxesLabel, newBoxesLabel);
+      pushDiff(
+        'commissionAmount',
+        'Planned Fee / Cycle',
+        formatNaira(existing.commissionAmount),
+        formatNaira(commissionAmount)
+      );
+      pushDiff(
+        'active',
+        'Status',
+        existing.active ? 'Active' : 'Archived / Paused',
+        input.active ? 'Active' : 'Archived / Paused'
+      );
+      pushDiff('notes', 'Notes', existing.notes || '—', notes || '—');
+
+      if (changes.length === 0) {
+        return { ok: true, data: { customer: existing, changesCount: 0 } };
+      }
+
+      const now = new Date().toISOString();
+      const transactionId = generateId();
+
+      const updated: Customer = {
+        ...existing,
+        ownerId,
+        name,
+        phone,
+        address,
+        planFrequency: input.planFrequency,
+        planAmount,
+        totalBoxes,
+        commissionMode: input.commissionMode,
+        commissionBoxPosition: input.commissionBoxPosition,
+        commissionBoxNumbers,
+        commissionAmount,
+        active: input.active,
+        notes,
+        updatedAt: now,
+        synced: false,
+      };
+
+      const tx: LocalTransaction = {
+        id: transactionId,
+        ownerId,
+        customerId,
+        type: 'UPDATE_CUSTOMER',
+        cycle: summary.currentCycle,
+        amount: 0,
+        savingsAmount: 0,
+        commissionAmount: 0,
+        changes,
+        note: input.changeReason?.trim() || `Updated ${changes.map((c) => c.label).join(', ')}`,
+        localDate,
+        timestamp: now,
+        synced: false,
+      };
+
+      const queueItem: SyncQueueItem = {
+        transactionId,
+        ownerId,
+        action: 'UPDATE_CUSTOMER',
+        payload: {
+          type: 'UPDATE_CUSTOMER',
+          customer: updated,
+          transaction: tx,
+        },
+        status: 'PENDING',
+        attempts: 0,
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      await db.transaction('rw', db.customers, db.transactions, db.syncQueue, async () => {
+        await db.customers.put(updated);
+        await db.transactions.add(tx);
+        await db.syncQueue.add(queueItem);
+      });
+
+      return { ok: true, data: { customer: updated, changesCount: changes.length } };
     },
     [ownerId]
   );
@@ -964,16 +1304,19 @@ export function useOfflineLedger({
     isSyncing,
     pendingSyncCount,
     failedSyncCount,
+    localOrphanCount,
     deviceLocked,
     activeDeviceName,
     syncFeedback,
     today,
     createCustomer,
+    updateCustomer,
     markBox,
     recordPayout,
     syncNow,
     pullBootstrap,
     retryFailedItems,
+    claimLocalRecords,
     getDailyReconciliation,
     seedDemoCustomers,
     clearDeviceLock,

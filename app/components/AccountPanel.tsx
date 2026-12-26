@@ -1,17 +1,21 @@
 'use client';
 
 import { useState, type FormEvent } from 'react';
+import Link from 'next/link';
 import {
   AlertTriangle,
   CheckCircle2,
+  ChevronRight,
   CloudDownload,
   CloudOff,
   Lock,
   LogOut,
   RefreshCw,
+  Settings2,
   ShieldCheck,
   Smartphone,
   Sparkles,
+  Upload,
 } from 'lucide-react';
 import { formatShortDate, formatTime } from '@/app/lib/format';
 import { cn } from '@/app/lib/utils';
@@ -48,14 +52,18 @@ export function AccountPanel({
     syncQueue,
     pendingSyncCount,
     failedSyncCount,
+    localOrphanCount,
     syncFeedback,
     customers,
     transactions,
     syncNow,
     pullBootstrap,
     retryFailedItems,
+    claimLocalRecords,
     seedDemoCustomers,
   } = ledger;
+
+  const stuckSyncingCount = syncQueue.filter((q) => q.status === 'SYNCING').length;
 
   const [showSwitchForm, setShowSwitchForm] = useState(showSwitchPromptInitially);
   const [switchPassword, setSwitchPassword] = useState('');
@@ -274,14 +282,22 @@ export function AccountPanel({
             </Button>
           </div>
 
-          {failedSyncCount > 0 && (
+          {(failedSyncCount > 0 || stuckSyncingCount > 0) && (
             <Button
               variant="amber"
               className="w-full"
               disabled={isSyncing || !isOnline}
-              onClick={() => void retryFailedItems()}
+              onClick={async () => {
+                const res = await retryFailedItems();
+                if (res.ok) {
+                  onNotify(`Retried queue — synced ${res.data.synced} event(s).`, 'success');
+                } else {
+                  onNotify(res.message, 'error');
+                }
+              }}
             >
-              Retry {failedSyncCount} Failed Event{failedSyncCount === 1 ? '' : 's'}
+              Reset &amp; Retry {failedSyncCount + stuckSyncingCount} Stuck/Failed Event
+              {failedSyncCount + stuckSyncingCount === 1 ? '' : 's'}
             </Button>
           )}
         </Card>
@@ -307,6 +323,60 @@ export function AccountPanel({
           </div>
         </Card>
       )}
+
+      {/* Import Local-Only Records if present when signed into Cloud */}
+      {mode === 'cloud' && localOrphanCount > 0 && (
+        <Card className="border-amber-400 bg-amber-50 p-4 space-y-2.5">
+          <div className="flex items-start gap-2.5">
+            <Upload className="mt-0.5 h-5 w-5 shrink-0 text-amber-800" />
+            <div className="text-xs">
+              <p className="font-black text-slate-900">
+                Found {localOrphanCount} local-only record{localOrphanCount === 1 ? '' : 's'}
+              </p>
+              <p className="mt-0.5 font-semibold text-slate-700">
+                Import records created in Local-Only Mode into this cloud account so they sync to MongoDB.
+              </p>
+            </div>
+          </div>
+          <Button
+            variant="amber"
+            className="w-full"
+            onClick={async () => {
+              const res = await claimLocalRecords();
+              if (res.ok) {
+                onNotify(
+                  `Imported ${res.data.claimed} local customer(s). Syncing now...`,
+                  'success'
+                );
+              } else {
+                onNotify(res.message, 'error');
+              }
+            }}
+          >
+            Import Local Records into Account
+          </Button>
+        </Card>
+      )}
+
+      {/* Advanced Management Gateway */}
+      <Link href="/customers" className="block">
+        <Card className="flex items-center justify-between gap-3 p-4 transition-colors hover:border-emerald-500">
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-slate-900 text-white">
+              <Settings2 className="h-5 w-5" />
+            </div>
+            <div>
+              <p className="text-sm font-black text-slate-900">
+                Manage Customers &amp; Audit Trail
+              </p>
+              <p className="text-xs font-semibold text-slate-500">
+                Edit plans, archive customers &amp; review full change history
+              </p>
+            </div>
+          </div>
+          <ChevronRight className="h-5 w-5 text-slate-500" />
+        </Card>
+      </Link>
 
       {/* Sync Queue Inspector */}
       <Card className="overflow-hidden">
@@ -344,9 +414,12 @@ export function AccountPanel({
                     {item.status}
                   </Badge>
                 </div>
-                <p className="font-mono text-[10px] text-slate-500 truncate">
-                  tx: {item.transactionId}
-                </p>
+                <div className="flex items-center justify-between gap-2 text-[10px] text-slate-500">
+                  <span className="font-mono truncate">tx: {item.transactionId}</span>
+                  <span className="shrink-0 font-bold tabular-nums">
+                    {item.attempts ?? 0} attempt{item.attempts === 1 ? '' : 's'}
+                  </span>
+                </div>
                 {item.lastError && (
                   <p className="rounded bg-red-50 px-2 py-1 text-[11px] font-bold text-red-800">
                     {item.lastError}

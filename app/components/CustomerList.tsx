@@ -2,6 +2,7 @@
 
 import { useMemo, useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
+import Link from 'next/link';
 import {
   AlertTriangle,
   Check,
@@ -11,6 +12,7 @@ import {
   Phone,
   Plus,
   Search,
+  Settings2,
   Sparkles,
   UserPlus,
   X,
@@ -64,23 +66,28 @@ export function CustomerList({
     [getDailyReconciliation, ledger.today]
   );
 
+  const activeCustomers = useMemo(
+    () => customers.filter((c) => c.active !== false),
+    [customers]
+  );
+
   const counts = useMemo(() => {
     let unpaid = 0;
     let paid = 0;
     let complete = 0;
-    for (const c of customers) {
+    for (const c of activeCustomers) {
       const s = summariesByCustomerId.get(c.id);
       if (!s) continue;
       if (s.isCycleComplete) complete += 1;
       if (s.isPaidToday) paid += 1;
       else unpaid += 1;
     }
-    return { all: customers.length, unpaid, paid, complete };
-  }, [customers, summariesByCustomerId]);
+    return { all: activeCustomers.length, unpaid, paid, complete };
+  }, [activeCustomers, summariesByCustomerId]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return customers.filter((c) => {
+    return activeCustomers.filter((c) => {
       const s = summariesByCustomerId.get(c.id);
       if (freqFilter !== 'ALL' && c.planFrequency !== freqFilter) return false;
       if (statusFilter === 'PAID' && !s?.isPaidToday) return false;
@@ -93,7 +100,7 @@ export function CustomerList({
         c.address.toLowerCase().includes(q)
       );
     });
-  }, [customers, summariesByCustomerId, query, statusFilter, freqFilter]);
+  }, [activeCustomers, summariesByCustomerId, query, statusFilter, freqFilter]);
 
   async function handleQuickMark(customer: Customer, confirmDuplicateToday = false) {
     setBusyId(customer.id);
@@ -201,26 +208,37 @@ export function CustomerList({
         })}
       </div>
 
-      {/* Frequency Filter Chips */}
-      <div className="flex gap-2 overflow-x-auto pb-1">
-        {(['ALL', 'DAILY', 'WEEKLY', 'MONTHLY'] as FreqFilter[]).map((f) => {
-          const active = freqFilter === f;
-          return (
-            <button
-              key={f}
-              type="button"
-              onClick={() => setFreqFilter(f)}
-              className={cn(
-                'min-h-9 shrink-0 rounded-lg border px-3 text-xs font-bold transition-colors',
-                active
-                  ? 'border-emerald-700 bg-emerald-50 text-emerald-900'
-                  : 'border-slate-200 bg-white text-slate-600'
-              )}
-            >
-              {f === 'ALL' ? 'Any Plan' : PLAN_DEFAULTS[f].label}
-            </button>
-          );
-        })}
+      {/* Frequency Filter Chips + Subtle Manage Gateway */}
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex gap-2 overflow-x-auto pb-1">
+          {(['ALL', 'DAILY', 'WEEKLY', 'MONTHLY'] as FreqFilter[]).map((f) => {
+            const active = freqFilter === f;
+            return (
+              <button
+                key={f}
+                type="button"
+                onClick={() => setFreqFilter(f)}
+                className={cn(
+                  'min-h-9 shrink-0 rounded-lg border px-3 text-xs font-bold transition-colors',
+                  active
+                    ? 'border-emerald-700 bg-emerald-50 text-emerald-900'
+                    : 'border-slate-200 bg-white text-slate-600'
+                )}
+              >
+                {f === 'ALL' ? 'Any Plan' : PLAN_DEFAULTS[f].label}
+              </button>
+            );
+          })}
+        </div>
+
+        <Link
+          href="/customers"
+          className="inline-flex min-h-9 shrink-0 items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-extrabold text-slate-800 hover:bg-slate-50"
+          title="Manage customer details, archived accounts & audit trail"
+        >
+          <Settings2 className="h-3.5 w-3.5" />
+          <span>Manage</span>
+        </Link>
       </div>
 
       {/* Customer Cards List */}

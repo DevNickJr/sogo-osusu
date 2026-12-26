@@ -14,9 +14,10 @@ import { useApp } from '@/app/providers/AppProvider';
 interface StatusBarProps {
   onOpenAccount: () => void;
   onSwitchDevice?: () => void;
+  onNotify?: (msg: string, tone?: 'success' | 'warning' | 'error') => void;
 }
 
-export function StatusBar({ onOpenAccount, onSwitchDevice }: StatusBarProps) {
+export function StatusBar({ onOpenAccount, onSwitchDevice, onNotify }: StatusBarProps) {
   const { mode, ledger, deviceConflictName } = useApp();
   const {
     isOnline,
@@ -87,11 +88,21 @@ export function StatusBar({ onOpenAccount, onSwitchDevice }: StatusBarProps) {
         {/* Right: Manual Sync Now button */}
         <button
           type="button"
-          onClick={() => {
+          onClick={async () => {
             if (isLocal) {
               onOpenAccount();
             } else {
-              void syncNow();
+              const res = await syncNow();
+              if (res.ok) {
+                onNotify?.(
+                  res.data.synced > 0
+                    ? `Synced ${res.data.synced} record${res.data.synced === 1 ? '' : 's'}.`
+                    : 'All records up to date.',
+                  'success'
+                );
+              } else {
+                onNotify?.(res.message, 'error');
+              }
             }
           }}
           disabled={!isLocal && (isSyncing || !isOnline || showDeviceLock)}

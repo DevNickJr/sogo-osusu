@@ -60,6 +60,7 @@ export default function HomePage() {
       <StatusBar
         onOpenAccount={() => setActiveTab('account')}
         onSwitchDevice={() => setActiveTab('account')}
+        onNotify={notify}
       />
 
       <main className="mx-auto max-w-2xl px-3 pt-3">
