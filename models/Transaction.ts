@@ -16,6 +16,8 @@ export interface ITransaction extends Document {
   payoutType?: PayoutType;
   startsNewCycle?: boolean;
   paymentMethod?: PaymentMethod;
+  reversedTransactionId?: string;
+  reversed?: boolean;
   changes?: CustomerFieldChange[];
   note?: string;
   localDate: string; // YYYY-MM-DD in collector local timezone
@@ -41,6 +43,7 @@ const TransactionSchema = new Schema<ITransaction>(
         'OPENING_BALANCE',
         'START_NEW_CYCLE',
         'MARK_BOX',
+        'UNMARK_BOX',
         'PAYOUT',
       ],
       required: true,
@@ -54,6 +57,8 @@ const TransactionSchema = new Schema<ITransaction>(
     payoutType: { type: String, enum: ['FULL_CYCLE', 'PARTIAL'] },
     startsNewCycle: { type: Boolean, default: false },
     paymentMethod: { type: String, enum: ['CASH', 'TRANSFER'], default: 'CASH' },
+    reversedTransactionId: { type: String, trim: true },
+    reversed: { type: Boolean, default: false },
     changes: {
       type: [
         {
@@ -79,14 +84,15 @@ TransactionSchema.index({ ownerId: 1, cardId: 1, cycle: 1 });
 TransactionSchema.index({ ownerId: 1, localDate: 1 });
 TransactionSchema.index({ ownerId: 1, timestamp: -1 });
 
-// Partial unique index scoped per SavingsCard (hand) so one customer can mark Box #1 on multiple hands!
+// Partial unique index scoped per active (non-reversed) box so unmarked boxes can be re-marked later
 TransactionSchema.index(
   { ownerId: 1, cardId: 1, cycle: 1, boxNumber: 1 },
   {
-    name: 'owner_card_cycle_box_unique',
+    name: 'owner_card_cycle_box_active_unique',
     unique: true,
     partialFilterExpression: {
       type: 'MARK_BOX',
+      reversed: false,
       cardId: { $type: 'string' },
       boxNumber: { $type: 'number' },
     },

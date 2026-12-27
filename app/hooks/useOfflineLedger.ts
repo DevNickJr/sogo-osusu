@@ -1645,6 +1645,115 @@ export function useOfflineLedger({
   );
 
   /**
+   * Reverses a mistakenly marked box in the active cycle by appending an immutable UNMARK_BOX
+   * audit event with a required reason.
+   */
+  const unmarkBox = useCallback(
+    async (
+      cardId: string,
+      boxNumber: number,
+      reason: string
+    ): Promise<ActionResult<LocalTransaction>> => {
+      const trimmedReason = reason.trim();
+      if (trimmedReason.length < 3) {
+        return {
+          ok: false,
+          code: 'VALIDATION_ERROR',
+          message: 'Please provide a reason (at least 3 characters) for removing this box.',
+        };
+      }
+
+      const card = await db.cards.get(cardId);
+      if (!card) {
+        return { ok: false, code: 'NOT_FOUND', message: 'Savings hand not found.' };
+      }
+
+      const existingTxs = await db.transactions
+        .where('cardId')
+        .equals(cardId)
+        .toArray();
+      const localDate = toLocalDateString();
+      const summary = computeCardCycleSummary(card, existingTxs, localDate);
+
+      const targetTx = summary.markedBoxesMap.get(boxNumber);
+      if (!targetTx) {
+        return {
+          ok: false,
+          code: 'NOT_FOUND',
+          message: `Box #${boxNumber} is not marked in Cycle #${summary.currentCycle}.`,
+        };
+      }
+
+      if (targetTx.savingsAmount > summary.withdrawableBalance) {
+        return {
+          ok: false,
+          code: 'PAYOUT_EXCEEDS_BALANCE',
+          message: `Cannot remove Box #${boxNumber} because ${formatNaira(targetTx.savingsAmount)} has already been withdrawn in a payout.`,
+        };
+      }
+
+      const now = new Date().toISOString();
+      const transactionId = generateId();
+
+      const tx: LocalTransaction = {
+        id: transactionId,
+        ownerId,
+        customerId: card.customerId,
+        cardId,
+        type: 'UNMARK_BOX',
+        cycle: summary.currentCycle,
+        amount: targetTx.amount,
+        boxNumber,
+        isCommissionBox: targetTx.isCommissionBox,
+        savingsAmount: targetTx.savingsAmount,
+        commissionAmount: targetTx.commissionAmount,
+        paymentMethod: targetTx.paymentMethod ?? 'CASH',
+        reversedTransactionId: targetTx.id,
+        note: trimmedReason,
+        localDate,
+        timestamp: now,
+        synced: false,
+      };
+
+      const queueItem: SyncQueueItem = {
+        transactionId,
+        ownerId,
+        action: 'UNMARK_BOX',
+        payload: {
+          type: 'UNMARK_BOX',
+          transaction: tx,
+        },
+        status: 'PENDING',
+        attempts: 0,
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      // Recompute new lastPaidDate after removal
+      const nextSummary = computeCardCycleSummary(card, [...existingTxs, tx], localDate);
+
+      await db.transaction(
+        'rw',
+        db.customers,
+        db.cards,
+        db.transactions,
+        db.syncQueue,
+        async () => {
+          await db.transactions.add(tx);
+          await db.cards.update(cardId, {
+            lastPaidDate: nextSummary.lastPaidDate,
+            updatedAt: now,
+          });
+          await db.syncQueue.add(queueItem);
+        }
+      );
+
+      return { ok: true, data: tx };
+    },
+    [ownerId]
+  );
+
+  /**
    * Opens the next savings cycle for a specific hand WITHOUT forcing a payout.
    */
   const startNextCycle = useCallback(
@@ -1949,6 +2058,7 @@ export function useOfflineLedger({
     startNextCycle,
     markBox,
     markBoxesBulk,
+    unmarkBox,
     recordPayout,
     syncNow,
     pullBootstrap,

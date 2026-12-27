@@ -87,7 +87,7 @@ export async function GET(
           if (t.type === 'OPENING_BALANCE') {
             opening += t.savingsAmount;
             savings += t.savingsAmount;
-          } else if (t.type === 'MARK_BOX') {
+          } else if (t.type === 'MARK_BOX' && !t.reversed) {
             const key = `${t.cycle}:${t.boxNumber ?? t.transactionId}`;
             if (!seenBoxes.has(key)) {
               seenBoxes.add(key);
@@ -101,7 +101,7 @@ export async function GET(
         }
 
         const markedInCurrentCycle = hTxs.filter(
-          (t) => t.type === 'MARK_BOX' && t.cycle === currentCycle
+          (t) => t.type === 'MARK_BOX' && !t.reversed && t.cycle === currentCycle
         ).length;
         const withdrawable = Math.max(0, savings - paidOut);
 

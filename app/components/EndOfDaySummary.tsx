@@ -10,6 +10,7 @@ import {
   Clock,
   CheckCircle2,
   Crown,
+  Undo2,
   Wallet,
 } from 'lucide-react';
 import {
@@ -212,20 +213,23 @@ export function EndOfDaySummary() {
               const customer = customersById.get(tx.customerId);
               const card = cardsById.get(tx.cardId ?? tx.customerId);
               const isPayout = tx.type === 'PAYOUT';
+              const isUnmark = tx.type === 'UNMARK_BOX';
               const isComm = tx.isCommissionBox || tx.commissionAmount > 0;
               return (
                 <div key={tx.id} className="flex items-center gap-3 px-4 py-3">
                   <div
                     className={cn(
                       'flex h-10 w-10 shrink-0 items-center justify-center rounded-xl',
-                      isPayout
+                      isPayout || isUnmark
                         ? 'bg-red-100 text-red-700'
                         : isComm
                           ? 'bg-amber-100 text-amber-800'
                           : 'bg-emerald-100 text-emerald-800'
                     )}
                   >
-                    {isPayout ? (
+                    {isUnmark ? (
+                      <Undo2 className="h-5 w-5 stroke-[2.5]" />
+                    ) : isPayout ? (
                       <ArrowUpRight className="h-5 w-5 stroke-[2.5]" />
                     ) : (
                       <ArrowDownLeft className="h-5 w-5 stroke-[2.5]" />
@@ -245,7 +249,9 @@ export function EndOfDaySummary() {
                       <span>
                         {isPayout
                           ? `${tx.payoutType === 'FULL_CYCLE' ? 'Full Payout' : 'Partial Payout'} (${tx.paymentMethod || 'CASH'})`
-                          : `Box #${tx.boxNumber} · Cycle #${tx.cycle}`}
+                          : isUnmark
+                            ? `Unmarked Box #${tx.boxNumber} · ${tx.note || 'Reversal'}`
+                            : `Box #${tx.boxNumber} · Cycle #${tx.cycle}`}
                       </span>
                       <span>• {formatTime(tx.timestamp)}</span>
                       {tx.synced ? (
@@ -264,13 +270,13 @@ export function EndOfDaySummary() {
                     <p
                       className={cn(
                         'text-sm font-black',
-                        isPayout ? 'text-red-700' : 'text-emerald-800'
+                        isPayout || isUnmark ? 'text-red-700' : 'text-emerald-800'
                       )}
                     >
-                      {isPayout ? '−' : '+'}
+                      {isPayout || isUnmark ? '−' : '+'}
                       {formatNaira(tx.amount)}
                     </p>
-                    {!isPayout && tx.commissionAmount > 0 && (
+                    {!isPayout && !isUnmark && tx.commissionAmount > 0 && (
                       <Badge variant="amber" className="text-[9px] px-1.5 py-0">
                         Fee {formatNaira(tx.commissionAmount)}
                       </Badge>

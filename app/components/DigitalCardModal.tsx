@@ -20,6 +20,7 @@ import {
   Plus,
   RotateCcw,
   Settings2,
+  Undo2,
   X,
 } from 'lucide-react';
 import type { LocalTransaction, PaymentMethod, PayoutType } from '@/app/lib/db';
@@ -49,11 +50,15 @@ export function DigitalCardModal({
     summariesByCardId,
     markBox,
     markBoxesBulk,
+    unmarkBox,
     recordPayout,
     startNextCycle,
   } = ledger;
 
   const [selectedPaidTx, setSelectedPaidTx] = useState<LocalTransaction | null>(null);
+  const [unmarkTargetTx, setUnmarkTargetTx] = useState<LocalTransaction | null>(null);
+  const [unmarkReason, setUnmarkReason] = useState('');
+  const [unmarkError, setUnmarkError] = useState<string | null>(null);
   const [duplicateConfirmBox, setDuplicateConfirmBox] = useState<number | null>(null);
   const [showPayoutForm, setShowPayoutForm] = useState(false);
   const [showBulkForm, setShowBulkForm] = useState(false);
@@ -148,6 +153,9 @@ export function DigitalCardModal({
     setShowBulkForm(false);
     setBulkError(null);
     setSelectedPaidTx(null);
+    setUnmarkTargetTx(null);
+    setUnmarkReason('');
+    setUnmarkError(null);
     setDuplicateConfirmBox(null);
     setPayoutError(null);
     setInlineBanner(null);
@@ -164,6 +172,9 @@ export function DigitalCardModal({
     setBulkError(null);
     setShowPayoutForm(false);
     setSelectedPaidTx(null);
+    setUnmarkTargetTx(null);
+    setUnmarkReason('');
+    setUnmarkError(null);
     setDuplicateConfirmBox(null);
     setShowBulkForm(true);
   }
@@ -224,6 +235,9 @@ export function DigitalCardModal({
     setPayoutNote('');
     setPayoutError(null);
     setSelectedPaidTx(null);
+    setUnmarkTargetTx(null);
+    setUnmarkReason('');
+    setUnmarkError(null);
     setDuplicateConfirmBox(null);
     setShowBulkForm(false);
     setShowPayoutForm(true);
@@ -292,6 +306,37 @@ export function DigitalCardModal({
         err instanceof Error ? err.message : 'Unable to start next cycle.',
         'error'
       );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleConfirmUnmark(e: FormEvent) {
+    e.preventDefault();
+    if (!card || !unmarkTargetTx || typeof unmarkTargetTx.boxNumber !== 'number') return;
+    setUnmarkError(null);
+
+    const trimmed = unmarkReason.trim();
+    if (trimmed.length < 3) {
+      setUnmarkError('Please enter a reason (at least 3 characters) for the audit trail.');
+      return;
+    }
+
+    setBusy(true);
+    try {
+      const res = await unmarkBox(card.id, unmarkTargetTx.boxNumber, trimmed);
+      if (!res.ok) {
+        setUnmarkError(res.message);
+        return;
+      }
+      const boxNo = unmarkTargetTx.boxNumber;
+      const amt = unmarkTargetTx.amount;
+      setUnmarkTargetTx(null);
+      setUnmarkReason('');
+      setSelectedPaidTx(null);
+      showBanner(`Unmarked Box #${boxNo} (−${formatNaira(amt)}) · Reason logged.`, 'warning');
+    } catch (err) {
+      setUnmarkError(err instanceof Error ? err.message : 'Unable to unmark box.');
     } finally {
       setBusy(false);
     }
@@ -1057,6 +1102,11 @@ export function DigitalCardModal({
                                   {tx.isCommissionBox ? ' (Fee)' : ''}
                                 </span>
                               )}
+                              {tx.type === 'UNMARK_BOX' && (
+                                <span className="text-red-700">
+                                  Unmarked #{tx.boxNumber} · C{tx.cycle}
+                                </span>
+                              )}
                               {tx.type === 'PAYOUT' && (
                                 <span className="text-red-700">
                                   Payout · C{tx.cycle}
@@ -1068,7 +1118,7 @@ export function DigitalCardModal({
                             <span
                               className={cn(
                                 'font-black',
-                                tx.type === 'PAYOUT'
+                                tx.type === 'PAYOUT' || tx.type === 'UNMARK_BOX'
                                   ? 'text-red-700'
                                   : tx.type === 'UPDATE_CUSTOMER' ||
                                       tx.type === 'START_NEW_CYCLE' ||
@@ -1084,7 +1134,7 @@ export function DigitalCardModal({
                               tx.type === 'UPDATE_CARD' ||
                               tx.type === 'START_NEW_CYCLE'
                                 ? formatShortDate(tx.localDate)
-                                : `${tx.type === 'PAYOUT' ? '−' : '+'}${formatNaira(tx.amount)}`}
+                                : `${tx.type === 'PAYOUT' || tx.type === 'UNMARK_BOX' ? '−' : '+'}${formatNaira(tx.amount)}`}
                             </span>
                           </div>
                         ))}
@@ -1108,13 +1158,27 @@ export function DigitalCardModal({
                       Box #{selectedPaidTx.boxNumber} Receipt ·{' '}
                       {formatNaira(selectedPaidTx.amount)}
                     </span>
-                    <button
-                      type="button"
-                      onClick={() => setSelectedPaidTx(null)}
-                      className="rounded-lg px-2 py-0.5 font-bold text-slate-600 hover:bg-slate-200"
-                    >
-                      Close
-                    </button>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setUnmarkTargetTx(selectedPaidTx);
+                          setUnmarkReason('');
+                          setUnmarkError(null);
+                        }}
+                        className="inline-flex items-center gap-1 rounded-lg border border-red-300 bg-red-50 px-2.5 py-1 text-[11px] font-extrabold text-red-800 hover:bg-red-100"
+                      >
+                        <Undo2 className="h-3 w-3" />
+                        Unmark Box
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedPaidTx(null)}
+                        className="rounded-lg px-2 py-1 font-bold text-slate-600 hover:bg-slate-200"
+                      >
+                        Close
+                      </button>
+                    </div>
                   </div>
                   <div className="flex flex-wrap items-center justify-between gap-2 font-semibold text-slate-600 tabular-nums">
                     <span>
@@ -1185,6 +1249,104 @@ export function DigitalCardModal({
                 </div>
               </div>
             )}
+
+            {/* Centered Overlay for Unmarking a Mistaken Box (Reason Required) */}
+            <AnimatePresence>
+              {unmarkTargetTx && (
+                <motion.div
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
+                  className="absolute inset-0 z-30 flex items-center justify-center bg-slate-950/60 p-4"
+                  onClick={() => setUnmarkTargetTx(null)}
+                >
+                  <motion.form
+                    initial={{ scale: 0.94, opacity: 0 }}
+                    animate={{ scale: 1, opacity: 1 }}
+                    exit={{ scale: 0.94, opacity: 0 }}
+                    onSubmit={(e) => void handleConfirmUnmark(e)}
+                    onClick={(e) => e.stopPropagation()}
+                    className="w-full max-w-sm rounded-3xl border-2 border-red-400 bg-white p-5 shadow-2xl space-y-4"
+                  >
+                    <div className="flex items-start gap-3">
+                      <div className="rounded-2xl bg-red-100 p-2.5 text-red-800">
+                        <Undo2 className="h-6 w-6" />
+                      </div>
+                      <div>
+                        <h3 className="text-lg font-black text-slate-900">
+                          Unmark Box #{unmarkTargetTx.boxNumber}?
+                        </h3>
+                        <p className="mt-1 text-xs font-semibold text-slate-600 tabular-nums">
+                          Removes {formatNaira(unmarkTargetTx.amount)} from {customer.name}&apos;s card and logs an audit reversal entry.
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap gap-1.5">
+                      {['Wrong customer', 'Accidental tap', 'Customer did not pay'].map((preset) => (
+                        <button
+                          key={preset}
+                          type="button"
+                          onClick={() => {
+                            setUnmarkReason(preset);
+                            setUnmarkError(null);
+                          }}
+                          className={cn(
+                            'rounded-lg border px-2.5 py-1 text-[11px] font-bold',
+                            unmarkReason === preset
+                              ? 'border-red-700 bg-red-50 text-red-900'
+                              : 'border-slate-200 bg-slate-50 text-slate-700'
+                          )}
+                        >
+                          {preset}
+                        </button>
+                      ))}
+                    </div>
+
+                    <label className="block space-y-1">
+                      <span className="text-xs font-extrabold uppercase tracking-wide text-slate-700">
+                        Reason (Required) *
+                      </span>
+                      <Input
+                        required
+                        minLength={3}
+                        value={unmarkReason}
+                        onChange={(e) => {
+                          setUnmarkReason(e.target.value);
+                          setUnmarkError(null);
+                        }}
+                        placeholder="Why are you unmarking this box?"
+                      />
+                    </label>
+
+                    {unmarkError && (
+                      <p className="rounded-xl border border-red-300 bg-red-50 p-2.5 text-xs font-bold text-red-900">
+                        {unmarkError}
+                      </p>
+                    )}
+
+                    <div className="flex gap-2">
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        className="flex-1"
+                        onClick={() => setUnmarkTargetTx(null)}
+                      >
+                        Cancel
+                      </Button>
+                      <Button
+                        type="submit"
+                        variant="destructive"
+                        className="flex-[1.4]"
+                        disabled={busy || unmarkReason.trim().length < 3}
+                      >
+                        {busy ? 'Removing...' : 'Confirm Unmark'}
+                      </Button>
+                    </div>
+                  </motion.form>
+                </motion.div>
+              )}
+            </AnimatePresence>
 
             {/* Centered Overlay Confirmation for Same-Day Duplicate Protection */}
             <AnimatePresence>

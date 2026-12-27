@@ -102,6 +102,7 @@ export async function GET(request: Request) {
       payoutType: t.payoutType,
       startsNewCycle: t.startsNewCycle ?? false,
       paymentMethod: t.paymentMethod ?? 'CASH',
+      reversedTransactionId: t.reversedTransactionId ?? undefined,
       changes: t.changes ?? undefined,
       note: t.note,
       localDate: t.localDate,

@@ -11,6 +11,7 @@ export type LedgerEventType =
   | 'OPENING_BALANCE'
   | 'START_NEW_CYCLE'
   | 'MARK_BOX'
+  | 'UNMARK_BOX'
   | 'PAYOUT';
 export type PayoutType = 'FULL_CYCLE' | 'PARTIAL';
 export type PaymentMethod = 'CASH' | 'TRANSFER';
@@ -80,6 +81,7 @@ export interface LocalTransaction {
   payoutType?: PayoutType; // For PAYOUT events
   startsNewCycle?: boolean; // True when payout resets card for next cycle
   paymentMethod?: PaymentMethod; // CASH impacts physical cash bag reconciliation
+  reversedTransactionId?: string; // Original MARK_BOX id when type === 'UNMARK_BOX'
   changes?: CustomerFieldChange[]; // Field-by-field audit diff for UPDATE_CUSTOMER / UPDATE_CARD
   note?: string;
   localDate: string; // YYYY-MM-DD in collector's local timezone
@@ -99,6 +101,7 @@ export type SyncQueuePayload =
   | { type: 'UPDATE_CARD'; card: SavingsCard; transaction: LocalTransaction }
   | { type: 'START_NEW_CYCLE'; transaction: LocalTransaction }
   | { type: 'MARK_BOX'; transaction: LocalTransaction }
+  | { type: 'UNMARK_BOX'; transaction: LocalTransaction }
   | { type: 'PAYOUT'; transaction: LocalTransaction };
 
 export interface SyncQueueItem {

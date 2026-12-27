@@ -20,6 +20,7 @@ import {
   Phone,
   Plus,
   Save,
+  Undo2,
   UserCheck,
   UserX,
 } from 'lucide-react';
@@ -445,6 +446,7 @@ export function CustomerDetailView({ customerId }: CustomerDetailViewProps) {
                 const isUpdate = tx.type === 'UPDATE_CUSTOMER' || tx.type === 'UPDATE_CARD';
                 const isCreate = tx.type === 'CREATE_CUSTOMER' || tx.type === 'CREATE_CARD';
                 const isRollover = tx.type === 'START_NEW_CYCLE';
+                const isUnmark = tx.type === 'UNMARK_BOX';
                 const isPayout = tx.type === 'PAYOUT';
                 const isComm = tx.isCommissionBox || tx.commissionAmount > 0;
                 const cardLabel = tx.cardId ? ledger.cardsById.get(tx.cardId)?.label : undefined;
@@ -462,7 +464,7 @@ export function CustomerDetailView({ customerId }: CustomerDetailViewProps) {
                                 ? 'bg-amber-100 text-amber-800'
                                 : isCreate
                                   ? 'bg-slate-200 text-slate-800'
-                                  : isPayout
+                                  : isPayout || isUnmark
                                     ? 'bg-red-100 text-red-700'
                                     : isComm
                                       ? 'bg-amber-100 text-amber-800'
@@ -475,6 +477,8 @@ export function CustomerDetailView({ customerId }: CustomerDetailViewProps) {
                             <CalendarPlus className="h-4 w-4" />
                           ) : isCreate ? (
                             <UserCheck className="h-4 w-4" />
+                          ) : isUnmark ? (
+                            <Undo2 className="h-4 w-4 stroke-[2.5]" />
                           ) : isPayout ? (
                             <ArrowUpRight className="h-4 w-4 stroke-[2.5]" />
                           ) : (
@@ -492,6 +496,8 @@ export function CustomerDetailView({ customerId }: CustomerDetailViewProps) {
                             {isRollover && `Started Cycle #${tx.cycle} (Carried Over Savings)`}
                             {tx.type === 'MARK_BOX' &&
                               `Marked Box #${tx.boxNumber} (Cycle #${tx.cycle})`}
+                            {isUnmark &&
+                              `Unmarked Box #${tx.boxNumber} (Cycle #${tx.cycle})`}
                             {isPayout &&
                               `${tx.payoutType === 'FULL_CYCLE' ? 'Full Payout' : 'Partial Payout'} (Cycle #${tx.cycle})`}
                           </p>
@@ -520,10 +526,10 @@ export function CustomerDetailView({ customerId }: CustomerDetailViewProps) {
                           <p
                             className={cn(
                               'text-sm font-black',
-                              isPayout ? 'text-red-700' : 'text-emerald-800'
+                              isPayout || isUnmark ? 'text-red-700' : 'text-emerald-800'
                             )}
                           >
-                            {isPayout ? '−' : '+'}
+                            {isPayout || isUnmark ? '−' : '+'}
                             {formatNaira(tx.amount)}
                           </p>
                           {tx.type === 'MARK_BOX' && tx.commissionAmount > 0 && (

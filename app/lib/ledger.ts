@@ -154,7 +154,7 @@ export function computeCardCycleSummary(
   let lifetimePaidOut = 0;
   let unsyncedCount = 0;
 
-  const globalSeenBoxes = new Set<string>();
+  const globalActiveBoxes = new Map<string, LocalTransaction>();
 
   for (const tx of sorted) {
     if (!tx.synced) unsyncedCount += 1;
@@ -168,11 +168,20 @@ export function computeCardCycleSummary(
       lifetimeCollected += tx.savingsAmount;
     } else if (tx.type === 'MARK_BOX') {
       const boxKey = `${tx.cycle}:${tx.boxNumber ?? tx.id}`;
-      if (!globalSeenBoxes.has(boxKey)) {
-        globalSeenBoxes.add(boxKey);
+      if (!globalActiveBoxes.has(boxKey)) {
+        globalActiveBoxes.set(boxKey, tx);
         lifetimeCollected += tx.amount;
         lifetimeSavings += tx.savingsAmount;
         lifetimeCommission += tx.commissionAmount;
+      }
+    } else if (tx.type === 'UNMARK_BOX') {
+      const boxKey = `${tx.cycle}:${tx.boxNumber ?? tx.reversedTransactionId ?? ''}`;
+      const prev = globalActiveBoxes.get(boxKey);
+      if (prev) {
+        globalActiveBoxes.delete(boxKey);
+        lifetimeCollected = Math.max(0, lifetimeCollected - prev.amount);
+        lifetimeSavings = Math.max(0, lifetimeSavings - prev.savingsAmount);
+        lifetimeCommission = Math.max(0, lifetimeCommission - prev.commissionAmount);
       }
     } else if (tx.type === 'PAYOUT') {
       lifetimePaidOut += tx.amount;
@@ -190,14 +199,15 @@ export function computeCardCycleSummary(
   let totalCommissionCollected = 0;
   let totalPaidOut = 0;
   let isPaidToday = false;
-  let lastPaidDate: string | undefined = card.lastPaidDate;
+  let lastPaidDate: string | undefined;
 
-  for (const tx of sorted) {
-    if (tx.type === 'MARK_BOX' && tx.localDate === today) {
+  // Derive paid-today & lastPaidDate strictly from currently active (non-reversed) MARK_BOX events
+  for (const activeTx of globalActiveBoxes.values()) {
+    if (activeTx.localDate === today) {
       isPaidToday = true;
     }
-    if (tx.type === 'MARK_BOX' && (!lastPaidDate || tx.localDate > lastPaidDate)) {
-      lastPaidDate = tx.localDate;
+    if (!lastPaidDate || activeTx.localDate > lastPaidDate) {
+      lastPaidDate = activeTx.localDate;
     }
   }
 
@@ -208,6 +218,14 @@ export function computeCardCycleSummary(
         totalCollected += tx.amount;
         totalSavingsCollected += tx.savingsAmount;
         totalCommissionCollected += tx.commissionAmount;
+      }
+    } else if (tx.type === 'UNMARK_BOX' && typeof tx.boxNumber === 'number') {
+      const prev = markedBoxesMap.get(tx.boxNumber);
+      if (prev) {
+        markedBoxesMap.delete(tx.boxNumber);
+        totalCollected = Math.max(0, totalCollected - prev.amount);
+        totalSavingsCollected = Math.max(0, totalSavingsCollected - prev.savingsAmount);
+        totalCommissionCollected = Math.max(0, totalCommissionCollected - prev.commissionAmount);
       }
     } else if (tx.type === 'PAYOUT') {
       totalPaidOut += tx.amount;
@@ -288,7 +306,11 @@ export function computeDailyReconciliation(
   targetDate: string = toLocalDateString()
 ): DailyReconciliationSummary {
   const dayTxs = transactions
-    .filter((tx) => tx.localDate === targetDate && (tx.type === 'MARK_BOX' || tx.type === 'PAYOUT'))
+    .filter(
+      (tx) =>
+        tx.localDate === targetDate &&
+        (tx.type === 'MARK_BOX' || tx.type === 'UNMARK_BOX' || tx.type === 'PAYOUT')
+    )
     .sort((a, b) => b.timestamp.localeCompare(a.timestamp));
 
   let totalCashCollected = 0;
@@ -325,6 +347,22 @@ export function computeDailyReconciliation(
       byFrequency[freq].total += tx.amount;
       byFrequency[freq].savings += tx.savingsAmount;
       byFrequency[freq].commission += tx.commissionAmount;
+    } else if (tx.type === 'UNMARK_BOX') {
+      if (tx.paymentMethod === 'TRANSFER') {
+        transferCollected -= tx.amount;
+      } else {
+        totalCashCollected -= tx.amount;
+      }
+      customerSavingsCollected -= tx.savingsAmount;
+      collectorCommissionCollected -= tx.commissionAmount;
+      boxesMarkedCount = Math.max(0, boxesMarkedCount - 1);
+
+      const cardId = tx.cardId ?? tx.customerId;
+      const freq = cardsById.get(cardId)?.planFrequency ?? 'DAILY';
+      byFrequency[freq].count = Math.max(0, byFrequency[freq].count - 1);
+      byFrequency[freq].total -= tx.amount;
+      byFrequency[freq].savings -= tx.savingsAmount;
+      byFrequency[freq].commission -= tx.commissionAmount;
     } else if (tx.type === 'PAYOUT') {
       payoutsCount += 1;
       if (tx.paymentMethod === 'TRANSFER') {

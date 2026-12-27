@@ -46,7 +46,12 @@ export async function GET() {
             savings: {
               $sum: {
                 $cond: [
-                  { $in: ['$type', ['OPENING_BALANCE', 'MARK_BOX']] },
+                  {
+                    $or: [
+                      { $eq: ['$type', 'OPENING_BALANCE'] },
+                      { $and: [{ $eq: ['$type', 'MARK_BOX'] }, { $ne: ['$reversed', true] }] },
+                    ],
+                  },
                   '$savingsAmount',
                   0,
                 ],
@@ -54,7 +59,11 @@ export async function GET() {
             },
             commission: {
               $sum: {
-                $cond: [{ $eq: ['$type', 'MARK_BOX'] }, '$commissionAmount', 0],
+                $cond: [
+                  { $and: [{ $eq: ['$type', 'MARK_BOX'] }, { $ne: ['$reversed', true] }] },
+                  '$commissionAmount',
+                  0,
+                ],
               },
             },
             paidOut: {

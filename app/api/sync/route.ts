@@ -22,9 +22,13 @@ async function ensureMultiHandIndexes() {
   legacyIndexChecked = true;
   try {
     const indexes = await TransactionModel.collection.indexes();
-    const legacy = indexes.find((idx) => idx.name === 'ownerId_1_customerId_1_cycle_1_boxNumber_1');
-    if (legacy) {
-      await TransactionModel.collection.dropIndex('ownerId_1_customerId_1_cycle_1_boxNumber_1');
+    for (const legacyName of [
+      'ownerId_1_customerId_1_cycle_1_boxNumber_1',
+      'owner_card_cycle_box_unique',
+    ]) {
+      if (indexes.some((idx) => idx.name === legacyName)) {
+        await TransactionModel.collection.dropIndex(legacyName);
+      }
     }
   } catch {
     // Ignore if collection does not exist yet or index already removed
@@ -66,7 +70,8 @@ export async function POST(request: Request) {
       UPDATE_CARD: 3,
       START_NEW_CYCLE: 4,
       MARK_BOX: 5,
-      PAYOUT: 6,
+      UNMARK_BOX: 6,
+      PAYOUT: 7,
     };
     const orderedItems = [...items].sort((a, b) => {
       const pDiff = (priority[a.action] ?? 9) - (priority[b.action] ?? 9);
@@ -455,6 +460,7 @@ export async function POST(request: Request) {
                 savingsAmount: transaction.savingsAmount,
                 commissionAmount: transaction.commissionAmount,
                 paymentMethod: transaction.paymentMethod || 'CASH',
+                reversed: false,
                 note: transaction.note,
                 localDate: transaction.localDate,
                 timestamp: transaction.timestamp,
@@ -506,6 +512,115 @@ export async function POST(request: Request) {
           continue;
         }
 
+        if (payload.type === 'UNMARK_BOX') {
+          const { transaction } = payload;
+          const cardId = transaction.cardId || transaction.customerId;
+
+          const existingTx = await TransactionModel.findOne({ transactionId }).lean();
+          if (existingTx) {
+            duplicateIds.push(transactionId);
+            continue;
+          }
+
+          if (typeof transaction.boxNumber !== 'number') {
+            rejected.push({
+              transactionId,
+              code: 'MISSING_BOX_NUMBER',
+              reason: 'UNMARK_BOX event is missing boxNumber.',
+            });
+            continue;
+          }
+
+          if (!transaction.note || transaction.note.trim().length < 3) {
+            rejected.push({
+              transactionId,
+              code: 'REASON_REQUIRED',
+              reason: 'A reason (at least 3 characters) is required to unmark a box.',
+            });
+            continue;
+          }
+
+          // Locate the active (non-reversed) MARK_BOX event
+          const targetBoxTx = await TransactionModel.findOne({
+            ownerId,
+            cardId,
+            cycle: transaction.cycle,
+            boxNumber: transaction.boxNumber,
+            type: 'MARK_BOX',
+            reversed: { $ne: true },
+          }).lean();
+
+          if (!targetBoxTx) {
+            rejected.push({
+              transactionId,
+              code: 'BOX_NOT_MARKED',
+              reason: `Box #${transaction.boxNumber} is not currently marked in Cycle #${transaction.cycle}.`,
+            });
+            continue;
+          }
+
+          // Ensure reversing this box won't make withdrawable balance negative (e.g. already paid out)
+          if (targetBoxTx.savingsAmount > 0) {
+            const balanceTxs = await TransactionModel.find({
+              ownerId,
+              cardId,
+              type: { $in: ['OPENING_BALANCE', 'MARK_BOX', 'PAYOUT'] },
+            }).lean();
+
+            let savingsSum = 0;
+            let payoutSum = 0;
+            for (const t of balanceTxs) {
+              if (t.type === 'OPENING_BALANCE') savingsSum += t.savingsAmount;
+              else if (t.type === 'MARK_BOX' && !t.reversed) savingsSum += t.savingsAmount;
+              else if (t.type === 'PAYOUT') payoutSum += t.amount;
+            }
+            const available = Math.max(0, savingsSum - payoutSum);
+            if (targetBoxTx.savingsAmount > available) {
+              rejected.push({
+                transactionId,
+                code: 'ALREADY_PAID_OUT',
+                reason: `Cannot unmark Box #${transaction.boxNumber} because its savings were already withdrawn.`,
+              });
+              continue;
+            }
+          }
+
+          const txResult = await TransactionModel.updateOne(
+            { transactionId },
+            {
+              $setOnInsert: {
+                transactionId,
+                ownerId,
+                customerId: transaction.customerId,
+                cardId,
+                type: 'UNMARK_BOX',
+                cycle: transaction.cycle,
+                amount: targetBoxTx.amount,
+                boxNumber: transaction.boxNumber,
+                isCommissionBox: Boolean(targetBoxTx.isCommissionBox),
+                savingsAmount: targetBoxTx.savingsAmount,
+                commissionAmount: targetBoxTx.commissionAmount,
+                paymentMethod: targetBoxTx.paymentMethod || 'CASH',
+                reversedTransactionId: targetBoxTx.transactionId,
+                note: transaction.note.trim(),
+                localDate: transaction.localDate,
+                timestamp: transaction.timestamp,
+                deviceId,
+              },
+            },
+            { upsert: true }
+          );
+
+          await TransactionModel.updateOne(
+            { _id: targetBoxTx._id },
+            { $set: { reversed: true } }
+          );
+
+          if (txResult.upsertedCount > 0) ackedIds.push(transactionId);
+          else duplicateIds.push(transactionId);
+          continue;
+        }
+
         if (payload.type === 'PAYOUT') {
           const { transaction } = payload;
           const cardId = transaction.cardId || transaction.customerId;
@@ -537,7 +652,7 @@ export async function POST(request: Request) {
           for (const t of ledgerTxs) {
             if (t.type === 'OPENING_BALANCE') {
               savingsSum += t.savingsAmount;
-            } else if (t.type === 'MARK_BOX') {
+            } else if (t.type === 'MARK_BOX' && !t.reversed) {
               const boxKey = `${t.cycle}:${t.boxNumber ?? t.transactionId}`;
               if (!seenBoxes.has(boxKey)) {
                 seenBoxes.add(boxKey);
@@ -592,6 +707,7 @@ export async function POST(request: Request) {
                 payoutType: transaction.payoutType || 'FULL_CYCLE',
                 startsNewCycle: Boolean(transaction.startsNewCycle),
                 paymentMethod: transaction.paymentMethod || 'CASH',
+                reversed: false,
                 note: transaction.note,
                 localDate: transaction.localDate,
                 timestamp: transaction.timestamp,
